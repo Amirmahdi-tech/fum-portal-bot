@@ -12,6 +12,21 @@ export type SessionScope = "pooya" | "vu" | "oauth";
 
 export type SubmissionStatus = "submitted" | "draft" | "new" | "unknown";
 
+export type ModuleName =
+  | "vu"
+  | "pooyaFood"
+  | "pooyaSchedule"
+  | "pooyaGrades"
+  | "pooyaAttendance";
+
+export type EnabledModules = Record<ModuleName, boolean>;
+
+export interface AdminPendingAction {
+  type: string;
+  expiresAt: number;
+  meta?: Record<string, string>;
+}
+
 export interface BotSettings {
   botState: BotState;
   transportMode: TransportMode;
@@ -19,13 +34,33 @@ export interface BotSettings {
   circuitOpenedAt: number | null;
   circuitReason: string | null;
   consecutiveAuthFailures: number;
+  consecutiveParseMismatches: number;
+  examMode: boolean;
+  vuIntervalMinutes: number;
   quietHoursStart: string | null;
   quietHoursEnd: string | null;
   timezone: string;
   morningBriefTime: string;
   nightBriefTime: string;
+  tuesdayFoodRemindTime: string;
+  wednesdayFoodRemindTime: string;
+  preLunchRemindTime: string | null;
+  weeklyScheduleDay: number;
+  weeklyScheduleTime: string;
+  deadlineStagesHours: number[];
+  absenceWarningThreshold: number;
+  relayOfflineAlertHours: number;
   foodAutoRemind: boolean;
   parityOverride: Parity | null;
+  enabledModules: EnabledModules;
+  pooyaFoodMenuUrl: string | null;
+  pooyaFoodReserveUrl: string | null;
+  pooyaAttendanceUrl: string | null;
+  adminPendingAction: AdminPendingAction | null;
+  gradesInitialized: boolean;
+  attendanceInitialized: boolean;
+  foodInitialized: boolean;
+  scheduleInitialized: boolean;
 }
 
 export interface StoredCookie {
