@@ -12,9 +12,6 @@ export default defineConfig(async () => {
     plugins: [
       cloudflareTest({
         wrangler: { configPath: "./wrangler.jsonc" },
-        miniflare: {
-          compatibilityDate: "2026-12-08",
-        },
       }),
     ],
     define: {
