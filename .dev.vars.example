@@ -1,0 +1,8 @@
+# Copy to .dev.vars for local development (never commit .dev.vars)
+TG_BOT_TOKEN=replace-with-telegram-bot-token
+TG_WEBHOOK_SECRET=replace-with-telegram-webhook-secret
+ALLOWED_CHAT_ID=replace-with-telegram-chat-id
+UM_USERNAME=replace-with-fum-username
+UM_PASSWORD=replace-with-fum-password
+SESSION_ENC_KEY=replace-with-64-hex-char-aes-256-key
+RELAY_AUTH_SECRET=replace-with-relay-hmac-secret
