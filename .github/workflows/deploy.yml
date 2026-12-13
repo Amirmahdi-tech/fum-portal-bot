@@ -1,0 +1,101 @@
+name: Verify and Deploy to Cloudflare
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: cloudflare-deploy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-deploy:
+    name: Verify & Deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit and worker tests
+        run: npm test
+
+      - name: Build and verify student Mini App
+        run: npm run test:student
+
+      - name: Dry-run Wrangler deploy (PRs)
+        if: github.event_name == 'pull_request'
+        run: npx wrangler deploy --dry-run
+
+      - name: Verify Cloudflare secrets are configured
+        if: github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID in GitHub repository Secrets."
+            exit 1
+          fi
+
+      - name: Apply remote D1 migrations
+        if: github.event_name != 'pull_request'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 migrations apply fum-portal-bot-db --remote --force
+
+      - name: Deploy Worker and assets to Cloudflare
+        id: deploy
+        if: github.event_name != 'pull_request'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
+
+      - name: Smoke-check live deployment
+        if: github.event_name != 'pull_request'
+        env:
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          if [ -z "$DEPLOYMENT_URL" ]; then
+            echo "::error::Wrangler did not return a deployment-url output."
+            exit 1
+          fi
+          base_url="${DEPLOYMENT_URL%/}"
+          for attempt in 1 2 3; do
+            health_body="$(curl -fsSL "$base_url/health" || true)"
+            if echo "$health_body" | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+              echo "Health check passed: $health_body"
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Health check failed at $base_url/health (response: $health_body)"
+              exit 1
+            fi
+            sleep 2
+          done
+          curl -fsSIL "$base_url/admin/" | head -n 5
+          curl -fsSI "$base_url/admin/student.js" | head -n 5
