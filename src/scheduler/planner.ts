@@ -336,9 +336,16 @@ export async function planDuePortalJobs(
     const dueCourses = allVuCourses
       .filter((course) => {
         if (course.isMuted) return false;
+        const job = jobsByKey.get(`vu:course:${course.courseId}`);
+        // A manual request can outlive a transport change. Keep the normal
+        // batch limit and let the next result consume the queue marker.
+        if (job?.module === "vu_course" && job.targetId === course.courseId &&
+            (job.lastStatus === "queued" || job.lastStatus === "queued_manual")) {
+          return job.nextRunAt <= nowMs;
+        }
         const lastAttemptAt = Math.max(
           course.lastCheckedAt ?? 0,
-          jobsByKey.get(`vu:course:${course.courseId}`)?.lastRunAt ?? 0,
+          job?.lastRunAt ?? 0,
         );
         return lastAttemptAt === 0 || nowMs - lastAttemptAt >= vuIntervalMs;
       })

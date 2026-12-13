@@ -815,6 +815,27 @@ describe("Scheduler: Reminders, Planner & Executor (Miniflare D1)", () => {
     expect(items[0]?.submissionStatus).toBe("new");
   });
 
+  it("honors explicit VU course requests after switching to a Pooya-only relay", async () => {
+    const now = tehranMs(2026, 12, 14, 10, 0);
+    await repo.updateSettings({ transportMode: "POOYA_RELAY" }, now);
+    for (const id of ["1", "2", "3", "4"]) {
+      await snapshots.upsertVuCourse({
+        courseId: id, title: "Course " + id, url: "https://vu.um.ac.ir/course/view.php?id=" + id,
+        initialized: true, lastCheckedAt: now - MIN_MS, isMuted: id === "3",
+      });
+      await repo.upsertJob({
+        jobKey: "vu:course:" + id, module: "vu_course", targetId: id,
+        nextRunAt: id === "4" ? now + MIN_MS : now, lastRunAt: now - MIN_MS,
+        lastStatus: id === "1" ? "queued" : "queued_manual", consecutiveFailures: 0,
+      });
+    }
+    const planned = await planDuePortalJobs(repo, snapshots, now);
+    expect(planned.filter(j => j.module === "vu_course").map(j => j.targetId)).toEqual(["1", "2"]);
+    await repo.markJobResult("vu:course:1", "vu_course", "1", now + 15 * MIN_MS, "ok", false, now);
+    const again = await planDuePortalJobs(repo, snapshots, now + 1000);
+    expect(again.some(j => j.jobKey === "vu:course:1")).toBe(false);
+  });
+
   it("11. enforces anti-ban cooldowns for empty vu_courses_sync and failed vu_course retries", async () => {
     const t0 = tehranMs(2026, 12, 14, 10, 0);
     await repo.updateSettings({ vuIntervalMinutes: 15 }, t0);
