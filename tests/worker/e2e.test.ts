@@ -929,9 +929,19 @@ describe("End-to-End Lifecycle Verification Suite (Miniflare D1)", () => {
       ),
     ).toBe(true);
 
-    // 4. Offline Relay grace period (> 6h): notifies once without opening Circuit Breaker
-    currentNowMs += 7 * HOUR_MS;
+    // 4. Offline Relay grace period: < 6h stays silent and keeps Circuit Breaker CLOSED
+    currentNowMs += 3 * HOUR_MS;
     world.portalCalls.length = 0;
+    const graceTick = await runScheduledTick(mockEnv, {
+      nowMs: currentNowMs,
+      fetchImpl: world.fetchImpl,
+    });
+    expect(graceTick.relayOfflineNotified).toBe(false);
+    expect(world.portalCalls).toHaveLength(0);
+    expect((await repo.getSettings()).circuitState).toBe("CLOSED");
+
+    // > 6h offline notifies once without opening Circuit Breaker
+    currentNowMs += 4 * HOUR_MS;
     const offlineTick1 = await runScheduledTick(mockEnv, {
       nowMs: currentNowMs,
       fetchImpl: world.fetchImpl,

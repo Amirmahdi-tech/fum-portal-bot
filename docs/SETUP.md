@@ -162,7 +162,7 @@ npx wrangler secret put RELAY_AUTH_SECRET
   کلیدهای `pooyaFoodMenuUrl`، `pooyaFoodReserveUrl` و `pooyaAttendanceUrl` را با یک دستور Wrangler در دیتابیس D1 ثبت کنید:
   ```powershell
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  npx wrangler d1 execute fum-portal-bot-db --remote --command "INSERT INTO settings (key, value, updated_at) VALUES ('pooyaFoodMenuUrl', '\"https://pooya.um.ac.ir/PATH_TO_FOOD_MENU.php\"', $now), ('pooyaFoodReserveUrl', '\"https://pooya.um.ac.ir/PATH_TO_RESERVES.php\"', $now), ('pooyaAttendanceUrl', '\"https://pooya.um.ac.ir/PATH_TO_ATTENDANCE.php\"', $now) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at;"
+  npx wrangler d1 execute fum-portal-bot-db --remote --command "INSERT INTO settings (key, value, updated_at) VALUES ('pooyaFoodMenuUrl', json_quote('https://pooya.um.ac.ir/PATH_TO_FOOD_MENU.php'), $now), ('pooyaFoodReserveUrl', json_quote('https://pooya.um.ac.ir/PATH_TO_RESERVES.php'), $now), ('pooyaAttendanceUrl', json_quote('https://pooya.um.ac.ir/PATH_TO_ATTENDANCE.php'), $now) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at;"
   ```
 - **روش ب (تغییر در کد منبع و دیپلوی مجدد):**
   مقادیر پیش‌فرض زیر را ویرایش کرده و دوباره `npm run deploy` را اجرا کنید:
@@ -175,7 +175,7 @@ npx wrangler secret put RELAY_AUTH_SECRET
 
 اگر آی‌پی کلادفلر در گام ۰ مسدود شد یا بعداً در پنل `/admin` پیام خطای کپچا دیدید:
 
-1. در تلگرام دستور `/admin` را بزنید → وارد **🌐 روش ارتباط / نشست‌ها** شوید → دکمه **PULL_RELAY** را بزنید. (اگر قبلاً مدارشکن `OPEN` شده بود، دکمه **🔓 ریست مدارشکن** را هم بزنید.)
+1. در تلگرام دستور `/admin` را بزنید → وارد **🌐 ارتباط و نشست‌ها** شوید → دکمه **PULL_RELAY** را بزنید. (اگر قبلاً مدارشکن `OPEN` شده بود، دکمه **🔓 ریست مدارشکن** را هم بزنید.)
 2. مطابق راهنمای کامل [`relay/README.md`](../relay/README.md)، فایل `relay/.env` را بسازید و دستور `npm run relay` را روی PC ویندوز (یا Termux اندروید) اجرا کنید.
 3. در این حالت:
    - کرون ۵ دقیقه‌ای کلادفلر فقط یادآورهای محلی (صبحانه، پیش از ناهار، سه‌شنبه/چهارشنبه غذا، برنامه هفتگی پنجشنبه شب، ددلاین‌های VU و هشدار آفلاین شدن رله پس از ۶ ساعت) را بدون هیچ درخواست HTTP به دانشگاه ارسال می‌کند.
@@ -190,10 +190,10 @@ npx wrangler secret put RELAY_AUTH_SECRET
 1. **شروع کار و منو:** در تلگرام `/start` بفرستید؛ منوی اصلی فارسی با دکمه‌های شیشه‌ای باید نمایش داده شود.
 2. **ورود به پنل مدیریت:** `/admin` بفرستید؛ وضعیت ربات (`ACTIVE`)، حالت ارتباط (`DIRECT` یا `PULL_RELAY`)، مدارشکن (`CLOSED`) و وضعیت نشست‌ها باید دیده شوند.
 3. **همگام‌سازی دستی اولیه (Baseline Sync):**
-   - در `/admin` وارد **🔄 همگام‌سازی دستی** شوید و یک بار **📚 سامانه VU**، **📅 برنامه کلاسی**، **🍽️ تغذیه**، **🎓 نمرات** و **📋 حضور و غیاب** را اجرا کنید (در حالت `PULL_RELAY` در صف رله قرار می‌گیرند و با اولین چرخه `npm run relay` اجرا می‌شوند).
+   - در `/admin` وارد **🔄 همگام‌سازی فوری** شوید و یک بار **📚 سامانه VU**، **📅 برنامه کلاسی**، **🍽️ تغذیه (سلف یاس)**، **🎓 نمرات پویا** و **📋 حضور و غیاب** را اجرا کنید (در حالت `PULL_RELAY` در صف رله قرار می‌گیرند و با اولین چرخه `npm run relay` اجرا می‌شوند).
    - بررسی کنید که سینک اولیه هیچ اسپم/اعلان قدیمی ارسال نکند و دستورات `/today`، `/schedule`، `/food`، `/grades`، `/attendance` و `/deadlines` اطلاعات واقعی شما را برگردانند.
 4. **بررسی لاگ‌ها و Traceها در Cloudflare:**
    - در داشبورد Cloudflare به بخش **Workers & Pages → fum-portal-bot → Observability (Logs / Traces)** بروید و مطمئن شوید لاگ‌های JSON ساختاریافته ثبت می‌شوند و هیچ رمز عبور، کوکی یا توکنی در لاگ‌ها دیده نمی‌شود.
-   - همچنین با ارسال دستور `/admin` → **📜 لاگ‌های اخیر** یا **🩺 سلامت سیستم** می‌توانید تعداد رکوردهای D1 و وضعیت رله را مستقیم در تلگرام ببینید.
+   - همچنین با ارسال دستور `/admin` → **📜 گزارش خطاها** یا **🩺 سلامت سیستم** می‌توانید تعداد رکوردهای D1 و وضعیت رله را مستقیم در تلگرام ببینید.
 5. **تست امنیت (رد شدن کاربران غریبه):**
    - با یک اکانت تلگرام دیگر (یا ارسال پیام آزمایشی به وبهوک با `chat.id` متفاوت) یک پیام `/start` یا `/admin` به ربات بفرستید؛ ربات نباید **هیچ** پاسخی به کاربر غریبه بدهد و نباید هیچ تغییری در D1 ثبت شود.
