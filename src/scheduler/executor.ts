@@ -1,3 +1,4 @@
+import { directCredentials, pendingChange, readAccount } from "../panel/account";
 import type { BotRepository } from "../db/repository";
 import { usesRelay } from "../types/domain";
 import type { SnapshotRepository } from "../db/snapshots";
@@ -723,6 +724,11 @@ async function recordJobSuccess(
   const { jobKey, module, targetId, data, subTasks, nowMs } = params;
   await repo.markJobResult(jobKey, module, targetId, nowMs + 15 * 60_000, "ok", false, nowMs);
 
+  const sections =
+    module === "pooya_bundle"
+      ? Object.keys(isRecord(data) ? data : {}).map((k) => "pooya_" + k)
+      : [module.startsWith("vu_") ? "vu" : module];
+  await repo.noteSuccess(sections, nowMs);
   if (module !== "pooya_bundle") return;
 
   const bundle = isRecord(data) ? (data as PooyaBundleData) : undefined;
@@ -938,10 +944,21 @@ export async function executeDirectTick(params: {
 
   try {
     const settings = await params.repo.getSettings();
-    if (settings.circuitState !== "CLOSED" || settings.transportMode !== transportMode) {
+    const account = await readAccount(params.env.DB);
+    if (
+      settings.circuitState !== "CLOSED" ||
+      settings.transportMode !== transportMode ||
+      (account.version !== "0" && !account.direct_secret) ||
+      (await pendingChange(params.env.DB, nowMs))
+    ) {
       return {
-        remindersSent, jobsPlanned: plannedJobs.length, jobsExecuted, failureCodes,
-        alertsEmitted, lockAcquired: true, circuitOpened: settings.circuitState === "OPEN",
+        remindersSent,
+        jobsPlanned: plannedJobs.length,
+        jobsExecuted,
+        failureCodes,
+        alertsEmitted,
+        lockAcquired: true,
+        circuitOpened: settings.circuitState === "OPEN",
       };
     }
     const { jar, priorLastOkAt } = await loadCombinedCookieJar(
@@ -960,12 +977,7 @@ export async function executeDirectTick(params: {
       fetchImpl: params.fetchImpl,
       extraReadOnlyRules,
     });
-    const auth = new UmAuthClient(
-      http,
-      params.env.UM_USERNAME && params.env.UM_PASSWORD
-        ? { username: params.env.UM_USERNAME, password: params.env.UM_PASSWORD }
-        : null,
-    );
+    const auth = new UmAuthClient(http, await directCredentials(params.env, account));
     const breaker = new CircuitBreaker(params.repo);
     const delayMs = params.delayMs ?? (params.fetchImpl ? 0 : 1000);
 
@@ -1129,6 +1141,7 @@ export async function executeDirectTick(params: {
 
       try {
         const data = await runDirectJob(job);
+        if ((await readAccount(params.env.DB)).version !== account.version) break;
         const jobAlerts = await applyModuleSnapshot(params.repo, params.snapshots, {
           module: job.module,
           targetId: job.targetId,
@@ -1193,14 +1206,15 @@ export async function executeDirectTick(params: {
       }
     }
 
-    await saveCombinedCookieJar(
-      params.repo,
-      jar,
-      params.env.SESSION_ENC_KEY,
-      nowMs,
-      verifiedScopes,
-      priorLastOkAt,
-    );
+    if ((await readAccount(params.env.DB)).version === account.version)
+      await saveCombinedCookieJar(
+        params.repo,
+        jar,
+        params.env.SESSION_ENC_KEY,
+        nowMs,
+        verifiedScopes,
+        priorLastOkAt,
+      );
   } finally {
     await params.repo.releaseLock(LOCK_NAME, ownerId);
   }

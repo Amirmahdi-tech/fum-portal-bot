@@ -6,3 +6,6 @@ relay/.env
 relay/session.enc.json
 dist/
 coverage/
+
+relay/*.account.enc.json*
+relay/*.enc.json.*

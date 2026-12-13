@@ -44,6 +44,7 @@ export interface BotSettings {
   quietHoursStart: string | null;
   quietHoursEnd: string | null;
   timezone: string;
+  classReminderMinutes: number | null;
   morningBriefTime: string;
   nightBriefTime: string;
   tuesdayFoodRemindTime: string;
@@ -223,6 +224,8 @@ export interface RelayState {
 }
 
 export interface RelayResultPayload {
+  accountVersion?: string;
+  deviceId?: string;
   jobKey: string;
   module: string;
   targetId?: string | null;
@@ -234,7 +237,10 @@ export interface RelayResultPayload {
   cookies?: Partial<Record<SessionScope, StoredCookie[]>>;
 }
 
+export type LogCategory = "settings" | "sync" | "account" | "system";
+
 export interface RuntimeLogRow {
+  category: LogCategory;
   id: number;
   level: string;
   module: string;

@@ -1,3 +1,5 @@
+import { loadAccount, provisionDevice, reconcileAccount } from "./account";
+import type { AccountControl } from "../src/panel/shared";
 import { realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -49,12 +51,7 @@ import type {
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
 const DEFAULT_JOB_DELAY_MS = 1_500;
 const WORKER_FETCH_TIMEOUT_MS = 20_000;
-const CIRCUIT_STOP_CODES = new Set([
-  "CAPTCHA",
-  "AUTH_FAILED",
-  "HTTP_BLOCKED",
-  "FORBIDDEN_WRITE",
-]);
+const CIRCUIT_STOP_CODES = new Set(["CAPTCHA", "AUTH_FAILED", "HTTP_BLOCKED", "FORBIDDEN_WRITE"]);
 
 export interface RelayAgentConfig {
   workerBaseUrl: string;
@@ -86,6 +83,7 @@ export interface RelayCycleDeps {
 interface RelayJobsResponse {
   ok?: boolean;
   serverTime?: number;
+  control?: AccountControl;
   jobs?: PlannedPortalJob[];
   vuCourses?: VuCourseSummary[];
   customUrls?: {
@@ -180,20 +178,14 @@ function assertAuthenticatedPooyaResponse(res: PortalResponse, context: string):
  * Resolves the 32-byte AES-256-GCM key (base64) for local cookie jar encryption:
  * uses `explicitKey` if provided, otherwise derives SHA-256(`relayAuthSecret`).
  */
-export async function deriveSessionKeyBase64(
-  relayAuthSecret: string,
-  explicitKey?: string,
-): Promise<string> {
+export async function deriveSessionKeyBase64(relayAuthSecret: string, explicitKey?: string): Promise<string> {
   if (explicitKey && explicitKey.trim().length > 0) {
     return explicitKey.trim();
   }
   if (!relayAuthSecret) {
     throw new Error("relayAuthSecret must not be empty when sessionEncKeyBase64 is omitted");
   }
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(relayAuthSecret),
-  );
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(relayAuthSecret));
   const bytes = new Uint8Array(digest);
   let binary = "";
   for (const b of bytes) {
@@ -209,6 +201,7 @@ export async function deriveSessionKeyBase64(
 export async function loadLocalCookieJar(
   sessionFile: string,
   keyBase64: string,
+  accountVersion = "0",
 ): Promise<CookieJar> {
   try {
     const raw = await readFile(sessionFile, "utf8");
@@ -216,11 +209,16 @@ export async function loadLocalCookieJar(
     if (!parsed || typeof parsed.iv !== "string" || typeof parsed.ciphertext !== "string") {
       return new CookieJar();
     }
-    const cookies = await decryptJson<StoredCookie[]>(parsed.ciphertext, parsed.iv, keyBase64);
-    if (!Array.isArray(cookies)) {
-      return new CookieJar();
-    }
-    return CookieJar.deserialize(cookies);
+    const data = await decryptJson<StoredCookie[] | { version: string; cookies: StoredCookie[] }>(
+      parsed.ciphertext,
+      parsed.iv,
+      keyBase64,
+    );
+    // Pre-panel jars contain just the array and only belong to the .env account.
+    if (Array.isArray(data)) return accountVersion === "0" ? CookieJar.deserialize(data) : new CookieJar();
+    return data.version === accountVersion && Array.isArray(data.cookies)
+      ? CookieJar.deserialize(data.cookies)
+      : new CookieJar();
   } catch {
     return new CookieJar();
   }
@@ -233,9 +231,13 @@ export async function saveLocalCookieJar(
   sessionFile: string,
   jar: CookieJar,
   keyBase64: string,
+  accountVersion = "0",
 ): Promise<void> {
   const cookies = jar.serialize();
-  const encrypted = await encryptJson(cookies, keyBase64);
+  const encrypted = await encryptJson(
+    accountVersion === "0" ? cookies : { version: accountVersion, cookies },
+    keyBase64,
+  );
   const payload: EncryptedSessionFile = {
     v: 1,
     iv: encrypted.iv,
@@ -257,6 +259,7 @@ async function signedWorkerFetch(
   routePath: string,
   rawBody: string,
   nowMs: number,
+  deviceId?: string,
 ): Promise<Response> {
   const baseUrl = config.workerBaseUrl.replace(/\/+$/, "");
   const targetUrl = `${baseUrl}${routePath}`;
@@ -269,6 +272,7 @@ async function signedWorkerFetch(
     "X-Relay-Nonce": nonce,
     "X-Relay-Signature": signature,
   });
+  if (deviceId) headers.set("X-Relay-Device", deviceId);
   if (method === "POST") {
     headers.set("Content-Type", "application/json");
   }
@@ -308,6 +312,11 @@ export async function runRelayCycle(
     config.sessionEncKeyBase64,
   ];
 
+  const keyBase64 = await deriveSessionKeyBase64(config.relayAuthSecret, config.sessionEncKeyBase64);
+  secretsToRedact.push(keyBase64);
+  const file = config.sessionFile + ".account.enc.json";
+  const device = await loadAccount(file, keyBase64);
+  let credentials = { username: config.umUsername, password: config.umPassword };
   let jobsPayload: RelayJobsResponse;
   try {
     const res = await signedWorkerFetch(
@@ -317,6 +326,7 @@ export async function runRelayCycle(
       "/api/relay/jobs",
       "",
       nowMs(),
+      device?.fingerprint,
     );
     if (!res.ok) {
       const transientError = `Worker GET /api/relay/jobs returned HTTP ${res.status}`;
@@ -357,6 +367,35 @@ export async function runRelayCycle(
     };
   }
 
+  const control = jobsPayload.control;
+  if (control) {
+    const resolved = await reconcileAccount(
+      file,
+      keyBase64,
+      device,
+      control,
+      credentials,
+      async (data) => {
+        const ack = await signedWorkerFetch(
+          workerFetch,
+          config,
+          "POST",
+          "/api/relay/account",
+          JSON.stringify(data),
+          nowMs(),
+        );
+        if (!ack.ok) throw new Error("Device status not accepted");
+      },
+      deps?.portalFetch,
+    ).catch(() => {
+      logJson("warn", "device_update_pending");
+      return null;
+    });
+    if (resolved) {
+      credentials = resolved;
+      secretsToRedact.push(credentials.password, credentials.username);
+    } else jobsPayload.jobs = [];
+  } else if (device?.active) jobsPayload.jobs = [];
   const jobs = jobsPayload.jobs;
   if (jobs.length === 0) {
     return {
@@ -368,12 +407,7 @@ export async function runRelayCycle(
     };
   }
 
-  const keyBase64 = await deriveSessionKeyBase64(
-    config.relayAuthSecret,
-    config.sessionEncKeyBase64,
-  );
-  secretsToRedact.push(keyBase64);
-  const jar = await loadLocalCookieJar(config.sessionFile, keyBase64);
+  const jar = await loadLocalCookieJar(config.sessionFile, keyBase64, control?.version);
   const customUrls = jobsPayload.customUrls ?? {};
   const extraReadOnlyRules = buildPooyaCustomReadOnlyRules({
     pooyaFoodMenuUrl: customUrls.pooyaFoodMenuUrl,
@@ -385,12 +419,7 @@ export async function runRelayCycle(
     fetchImpl: deps?.portalFetch,
     extraReadOnlyRules,
   });
-  const auth = new UmAuthClient(
-    http,
-    config.umUsername && config.umPassword
-      ? { username: config.umUsername, password: config.umPassword }
-      : null,
-  );
+  const auth = new UmAuthClient(http, credentials.username && credentials.password ? credentials : null);
 
   const delayMs = config.delayMs ?? (deps?.portalFetch ? 0 : DEFAULT_JOB_DELAY_MS);
   const vuCoursesMap = new Map<string, VuCourseSummary>();
@@ -427,9 +456,7 @@ export async function runRelayCycle(
     return parsePooyaTermInfo(termPage.text, ts);
   };
 
-  const fetchFoodData = async (
-    ts: number,
-  ): Promise<NonNullable<PooyaBundleData["food"]>> => {
+  const fetchFoodData = async (ts: number): Promise<NonNullable<PooyaBundleData["food"]>> => {
     const menuUrl = customUrls.pooyaFoodMenuUrl ?? DEFAULT_POOYA_FOOD_MENU_URL;
     const reserveUrl = customUrls.pooyaFoodReserveUrl ?? DEFAULT_POOYA_FOOD_RESERVE_URL;
     const menuRes = await http.get(menuUrl, POOYA_MAIN_FRAME_URL);
@@ -615,6 +642,10 @@ export async function runRelayCycle(
 
       jobsExecuted += 1;
 
+      if (control && control.version !== "0") {
+        payload.accountVersion = control.version;
+        payload.deviceId = device?.fingerprint;
+      }
       const rawBody = JSON.stringify(payload);
       try {
         const postRes = await signedWorkerFetch(
@@ -664,7 +695,7 @@ export async function runRelayCycle(
     }
   } finally {
     try {
-      await saveLocalCookieJar(config.sessionFile, jar, keyBase64);
+      await saveLocalCookieJar(config.sessionFile, jar, keyBase64, control?.version);
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : String(err);
       logJson("warn", "relay_cookie_save_failed", {
@@ -686,10 +717,7 @@ export async function runRelayCycle(
 /**
  * Runs the Pull-Relay polling loop until `signal` is aborted.
  */
-export async function startRelayLoop(
-  config: RelayAgentConfig,
-  signal?: AbortSignal,
-): Promise<void> {
+export async function startRelayLoop(config: RelayAgentConfig, signal?: AbortSignal): Promise<void> {
   logJson("info", "relay_loop_started", {
     pollIntervalMs: config.pollIntervalMs,
     workerBaseUrl: config.workerBaseUrl,
@@ -723,10 +751,7 @@ async function loadDotEnvIfPresent(envPath: string): Promise<void> {
       if (eqIdx <= 0) continue;
       const key = line.slice(0, eqIdx).trim();
       let val = line.slice(eqIdx + 1).trim();
-      if (
-        (val.startsWith('"') && val.endsWith('"')) ||
-        (val.startsWith("'") && val.endsWith("'"))
-      ) {
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
         val = val.slice(1, -1);
       }
       if (process.env[key] === undefined) {
@@ -765,8 +790,7 @@ async function runCli(): Promise<void> {
   await loadDotEnvIfPresent(path.resolve(process.cwd(), ".env"));
 
   const rawPoll = Number(process.env.RELAY_POLL_INTERVAL_MS ?? DEFAULT_POLL_INTERVAL_MS);
-  const pollIntervalMs =
-    Number.isFinite(rawPoll) && rawPoll >= 5_000 ? rawPoll : DEFAULT_POLL_INTERVAL_MS;
+  const pollIntervalMs = Number.isFinite(rawPoll) && rawPoll >= 5_000 ? rawPoll : DEFAULT_POLL_INTERVAL_MS;
 
   const config: RelayAgentConfig = {
     workerBaseUrl: requireEnv("WORKER_BASE_URL"),
@@ -781,6 +805,23 @@ async function runCli(): Promise<void> {
     sessionEncKeyBase64: process.env.RELAY_SESSION_ENC_KEY?.trim() || undefined,
   };
 
+  if (process.argv.includes("--pair")) {
+    const key = await deriveSessionKeyBase64(config.relayAuthSecret, config.sessionEncKeyBase64);
+    const account = await provisionDevice(config.sessionFile + ".account.enc.json", key);
+    const response = await signedWorkerFetch(
+      fetch,
+      config,
+      "POST",
+      "/api/relay/account",
+      JSON.stringify({ action: "register", publicKey: account.publicKey }),
+      Date.now(),
+    );
+    if (!response.ok) throw new Error("Panel registration failed");
+    const registered = (await response.json()) as { paired?: boolean };
+    if (registered.paired) console.log("این دستگاه قبلاً متصل شده.");
+    else console.log("کد اتصال دستگاه برای ۱۰ دقیقه:", account.fingerprint.slice(0, 12));
+    return;
+  }
   const controller = new AbortController();
   const shutdown = (): void => {
     controller.abort();

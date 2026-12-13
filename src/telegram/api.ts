@@ -3,6 +3,8 @@ import { sanitizeErrorMessage, splitTelegramMessage } from "../lib/text";
 export interface InlineKeyboardButton {
   text: string;
   callback_data?: string;
+  web_app?: { url: string };
+  style?: "primary" | "success" | "danger";
   url?: string;
 }
 

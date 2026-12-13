@@ -1,19 +1,24 @@
 import type { BotRepository } from "../db/repository";
-import { sanitizeErrorMessage } from "../lib/text";
 import type { BotSettings } from "../types/domain";
 import { PortalError, type PortalErrorCode, isPortalError } from "./errors";
 
 export { PortalError, isPortalError };
 export type { PortalErrorCode };
 
-const MAX_REASON_LENGTH = 300;
-
-function sanitizeReason(raw: string): string {
-  const redacted = sanitizeErrorMessage(raw);
-  return redacted.length > MAX_REASON_LENGTH
-    ? `${redacted.slice(0, MAX_REASON_LENGTH)}...`
-    : redacted;
-}
+// Upstream error text can contain login forms, cookies and identifying URLs.
+const safeReasons: Record<PortalErrorCode | "UNKNOWN", string> = {
+  CAPTCHA: "دانشگاه کپچا خواسته است.",
+  AUTH_FAILED: "ورود به دانشگاه تأیید نشد.",
+  HTTP_BLOCKED: "دانشگاه اتصال را نپذیرفت.",
+  FORBIDDEN_WRITE: "درخواست خارج از دسترسی مجاز بود.",
+  PARSE_MISMATCH: "ساختار پاسخ دانشگاه قابل خواندن نبود.",
+  TIMEOUT: "زمان انتظار برای پاسخ تمام شد.",
+  NETWORK: "ارتباط با دانشگاه برقرار نشد.",
+  NO_CREDENTIALS: "اطلاعات ورود ثبت نشده است.",
+  RESPONSE_TOO_LARGE: "پاسخ دانشگاه بیش از حد بزرگ بود.",
+  RELAY_OFFLINE: "دستگاه رله آفلاین است.",
+  UNKNOWN: "بررسی دانشگاه ناموفق بود.",
+};
 
 export interface CircuitFailureOutcome {
   opened: boolean;
@@ -51,8 +56,7 @@ export class CircuitBreaker {
     nowMs: number = Date.now(),
   ): Promise<CircuitFailureOutcome> {
     const code: PortalErrorCode | "UNKNOWN" = isPortalError(error) ? error.code : "UNKNOWN";
-    const rawMsg = error instanceof Error ? error.message : String(error);
-    const reason = sanitizeReason(rawMsg);
+    const reason = safeReasons[code];
 
     if (code === "RELAY_OFFLINE") {
       return {

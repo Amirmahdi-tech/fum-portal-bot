@@ -280,28 +280,28 @@ describe("BotRepository & SnapshotRepository (D1)", () => {
   });
 
   describe("Runtime logs, relay state & job schedule", () => {
-    it("prunes runtime_logs automatically to the newest 200 rows", async () => {
-      for (let i = 1; i <= 205; i++) {
+    it("prunes runtime_logs automatically to the newest 500 rows", async () => {
+      for (let i = 1; i <= 505; i++) {
         await repo.appendLog("info", "vu", `log entry ${i}`, { seq: i }, 1_000 + i);
       }
 
       const countRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM runtime_logs").first<{
         cnt: number;
       }>();
-      expect(countRow?.cnt).toBe(200);
+      expect(countRow?.cnt).toBe(500);
 
       const recentDefault = await repo.getRecentLogs();
       expect(recentDefault).toHaveLength(10);
-      expect(recentDefault[0]?.message).toBe("log entry 205");
-      expect(recentDefault[0]?.metaJson).toBe(JSON.stringify({ seq: 205 }));
-      expect(recentDefault[9]?.message).toBe("log entry 196");
+      expect(recentDefault[0]?.message).toBe("log entry 505");
+      expect(recentDefault[0]?.metaJson).toBe(JSON.stringify({ seq: 505 }));
+      expect(recentDefault[9]?.message).toBe("log entry 496");
 
-      const allRemaining = await repo.getRecentLogs(250);
-      expect(allRemaining).toHaveLength(200);
-      expect(allRemaining[199]?.message).toBe("log entry 6");
+      const allRemaining = await repo.getRecentLogs(550);
+      expect(allRemaining).toHaveLength(500);
+      expect(allRemaining[499]?.message).toBe("log entry 6");
       expect(await repo.getRecentLogs(0)).toEqual([]);
 
-      // Also keeps exact 200 rows when timestamps tie
+      // Also keeps exact 500 rows when timestamps tie
       await repo.appendLog("warn", "pooya", "tied-1", undefined, 9_999);
       await repo.appendLog("error", "pooya", "tied-2", undefined, 9_999);
       const tiedLogs = await repo.getRecentLogs(2);
@@ -311,7 +311,7 @@ describe("BotRepository & SnapshotRepository (D1)", () => {
       const countAfterTied = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM runtime_logs").first<{
         cnt: number;
       }>();
-      expect(countAfterTied?.cnt).toBe(200);
+      expect(countAfterTied?.cnt).toBe(500);
     });
 
     it("tracks relay heartbeat and offline notification transitions", async () => {

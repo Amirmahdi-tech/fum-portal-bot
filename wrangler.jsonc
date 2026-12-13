@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "fum-portal-bot",
   "main": "src/index.ts",
+  "assets": { "directory": "./public" },
   "compatibility_date": "2026-12-08",
   "compatibility_flags": ["nodejs_compat"],
   "observability": {

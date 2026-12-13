@@ -1,3 +1,13 @@
+import { adminApi, panelFailure, panelJSON } from "./panel/api";
+import {
+  cleanupPanel,
+  deviceAction,
+  pendingChange,
+  readAccount,
+  pairedDevice,
+  withRelayLock,
+} from "./panel/account";
+import { alertKeyboard } from "./telegram/formatters";
 import { BotRepository } from "./db/repository";
 import { SnapshotRepository } from "./db/snapshots";
 import { timingSafeEqualStr, verifyRelaySignature } from "./lib/crypto";
@@ -56,13 +66,9 @@ export interface ScheduledTickResult {
   };
 }
 
-type BoundedBodyResult =
-  | { ok: true; text: string }
-  | { ok: false; status: 400 | 413; error: string };
+type BoundedBodyResult = { ok: true; text: string } | { ok: false; status: 400 | 413; error: string };
 
-type RelayAuthResult =
-  | { ok: true; repo: BotRepository; rawBody: string }
-  | { ok: false; response: Response };
+type RelayAuthResult = { ok: true; repo: BotRepository; rawBody: string } | { ok: false; response: Response };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -148,11 +154,7 @@ function parseRelayResultPayload(rawBody: string): RelayResultPayload | null {
     return null;
   }
 
-  if (
-    parsed.targetId !== undefined &&
-    parsed.targetId !== null &&
-    typeof parsed.targetId !== "string"
-  ) {
+  if (parsed.targetId !== undefined && parsed.targetId !== null && typeof parsed.targetId !== "string") {
     return null;
   }
   if (parsed.error !== undefined && typeof parsed.error !== "string") {
@@ -191,14 +193,7 @@ async function authenticateRelayRequest(
   const nonce = request.headers.get("X-Relay-Nonce") ?? "";
   const signature = request.headers.get("X-Relay-Signature") ?? "";
 
-  const verify = await verifyRelaySignature(
-    secret,
-    timestamp,
-    nonce,
-    bodyRes.text,
-    signature,
-    nowMs,
-  );
+  const verify = await verifyRelaySignature(secret, timestamp, nonce, bodyRes.text, signature, nowMs);
   if (!verify.ok) {
     return {
       ok: false,
@@ -215,7 +210,10 @@ async function authenticateRelayRequest(
     };
   }
 
+  const relay = await repo.getRelayState();
   await repo.touchRelayHeartbeat(nowMs);
+  if (relay.status === "OFFLINE")
+    await repo.appendLog("info", "relay", "دستگاه رله دوباره وصل شد", undefined, nowMs);
   return { ok: true, repo, rawBody: bodyRes.text };
 }
 
@@ -227,11 +225,7 @@ async function handleTelegramWebhook(
 ): Promise<Response> {
   const secretHeader = request.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
   const expectedSecret = env.TG_WEBHOOK_SECRET ?? "";
-  if (
-    !expectedSecret ||
-    !secretHeader ||
-    !(await timingSafeEqualStr(secretHeader, expectedSecret))
-  ) {
+  if (!expectedSecret || !secretHeader || !(await timingSafeEqualStr(secretHeader, expectedSecret))) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -255,6 +249,9 @@ async function handleTelegramWebhook(
   const chatId = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
   const allowedChatId = String(env.ALLOWED_CHAT_ID ?? "").trim();
   const isAuthorized =
+    !(update.message && update.callback_query) &&
+    (update.message?.chat?.type ?? update.callback_query?.message?.chat?.type) === "private" &&
+    String(update.callback_query?.from?.id ?? update.message?.from?.id ?? chatId) === allowedChatId &&
     chatId !== undefined &&
     chatId !== null &&
     allowedChatId.length > 0 &&
@@ -278,6 +275,7 @@ async function handleTelegramWebhook(
   ctx.waitUntil(
     handleTelegramUpdate(update, env, repo, snapshots, tg, {
       nowMs: opts?.nowMs,
+      panelUrl: new URL("/admin/", request.url).href,
       fetchImpl: opts?.fetchImpl,
     }).catch((error) => {
       const rawMessage = error instanceof Error ? error.message : String(error);
@@ -295,11 +293,7 @@ async function handleTelegramWebhook(
   return Response.json({ ok: true });
 }
 
-async function handleRelayGetJobs(
-  request: Request,
-  env: Env,
-  nowMs: number,
-): Promise<Response> {
+async function handleRelayGetJobs(request: Request, env: Env, nowMs: number): Promise<Response> {
   const auth = await authenticateRelayRequest(request, env, 0, nowMs);
   if (!auth.ok) {
     return auth.response;
@@ -307,6 +301,34 @@ async function handleRelayGetJobs(
 
   const { repo } = auth;
   const settings = await repo.getSettings();
+  const [account, pending, device] = await Promise.all([
+    readAccount(env.DB),
+    pendingChange(env.DB, nowMs),
+    pairedDevice(env.DB),
+  ]);
+  const control = {
+    version: account.version,
+    deviceId: account.device_id,
+    ...(pending && pending.mode === settings.transportMode
+      ? {
+          pending: {
+            deviceId: pending.device_id,
+            version: pending.version,
+            envelope: JSON.parse(pending.envelope!),
+            confirmed: !!pending.confirmed,
+          },
+        }
+      : {}),
+  };
+  if (
+    pending ||
+    (account.version !== "0" &&
+      (!account.device_id ||
+        device?.fingerprint !== account.device_id ||
+        request.headers.get("X-Relay-Device") !== account.device_id))
+  ) {
+    return panelJSON({ ok: true, jobs: [], control, serverTime: nowMs });
+  }
   const customUrls = {
     pooyaFoodMenuUrl: settings.pooyaFoodMenuUrl,
     pooyaFoodReserveUrl: settings.pooyaFoodReserveUrl,
@@ -318,6 +340,7 @@ async function handleRelayGetJobs(
       ok: true,
       serverTime: nowMs,
       jobs: [],
+      ...(account.version !== "0" ? { control } : {}),
       vuCourses: [],
       customUrls,
     });
@@ -349,14 +372,15 @@ async function handleRelayGetJobs(
     }
   }
 
-  const relayJobs = jobs.filter(job => usesRelay(settings.transportMode, job.module));
+  const relayJobs = jobs.filter((job) => usesRelay(settings.transportMode, job.module));
   // One batch per lease even when the phone and laptop poll simultaneously.
   // A disconnected device cannot hold the queue indefinitely.
-  const claimed = relayJobs.length > 0 &&
-    await repo.acquireLock("relay_batch", crypto.randomUUID(), 120_000, nowMs);
+  const claimed =
+    relayJobs.length > 0 && (await repo.acquireLock("relay_batch", crypto.randomUUID(), 120_000, nowMs));
   return Response.json({
     ok: true,
     serverTime: nowMs,
+    ...(account.version !== "0" || device ? { control } : {}),
     jobs: claimed ? relayJobs : [],
     vuCourses,
     customUrls,
@@ -378,39 +402,57 @@ async function handleRelayPostResults(
   if (!payload) {
     return Response.json({ error: "Invalid relay result payload" }, { status: 400 });
   }
-  const settings = await auth.repo.getSettings();
-  if (!usesRelay(settings.transportMode, payload.module) || settings.circuitState !== "CLOSED") {
-    return Response.json({ error: "Relay module inactive" }, { status: 409 });
-  }
+  return withRelayLock(auth.repo, nowMs, async () => {
+    const account = await readAccount(env.DB);
+    if (
+      (payload.accountVersion ?? "0") !== account.version ||
+      (account.version !== "0" &&
+        (!account.device_id ||
+          account.device_id !== payload.deviceId ||
+          account.device_id !== (await pairedDevice(env.DB))?.fingerprint))
+    ) {
+      return Response.json({ error: "Stale result" }, { status: 409 });
+    }
+    const manual = (await auth.repo.getJob(payload.jobKey))?.lastStatus?.startsWith("queued");
+    const settings = await auth.repo.getSettings();
+    if (!usesRelay(settings.transportMode, payload.module) || settings.circuitState !== "CLOSED") {
+      return Response.json({ error: "Relay module inactive" }, { status: 409 });
+    }
 
-  const snapshots = new SnapshotRepository(env.DB);
-  const { alerts, circuitOpened } = await ingestRelaySnapshot(
-    auth.repo,
-    snapshots,
-    payload,
-    nowMs,
-  );
+    const snapshots = new SnapshotRepository(env.DB);
+    const { alerts, circuitOpened } = await ingestRelaySnapshot(auth.repo, snapshots, payload, nowMs);
 
-  const tg = new TelegramClient(env.TG_BOT_TOKEN, opts?.fetchImpl);
-  const dispatchStats = await dispatchPendingAlerts(
-    auth.repo,
-    alerts,
-    (alert) =>
-      tg
-        .sendMessage(env.ALLOWED_CHAT_ID, alert.text, {
-          parseMode: alert.parseMode === "HTML" ? "HTML" : undefined,
-          disableWebPagePreview: true,
-        })
-        .then(() => undefined),
-    nowMs,
-  );
+    if (manual)
+      await auth.repo.appendLog(
+        payload.ok ? "info" : "error",
+        payload.module,
+        payload.ok ? "همگام‌سازی دستی دستگاه انجام شد" : "همگام‌سازی دستی دستگاه ناموفق بود",
+        undefined,
+        nowMs,
+        "sync",
+      );
+    const tg = new TelegramClient(env.TG_BOT_TOKEN, opts?.fetchImpl);
+    const dispatchStats = await dispatchPendingAlerts(
+      auth.repo,
+      alerts,
+      (alert) =>
+        tg
+          .sendMessage(env.ALLOWED_CHAT_ID, alert.text, {
+            parseMode: alert.parseMode === "HTML" ? "HTML" : undefined,
+            replyMarkup: alertKeyboard(alert.category, alert.dedupKey),
+            disableWebPagePreview: true,
+          })
+          .then(() => undefined),
+      nowMs,
+    );
 
-  return Response.json({
-    ok: true,
-    alertsSent: dispatchStats.sent,
-    alertsSkipped: dispatchStats.skipped,
-    circuitOpened,
-  });
+    return Response.json({
+      ok: true,
+      alertsSent: dispatchStats.sent,
+      alertsSkipped: dispatchStats.skipped,
+      circuitOpened,
+    });
+  }).catch(panelFailure);
 }
 
 /**
@@ -437,6 +479,22 @@ export async function handleFetchRequest(
       }),
     );
 
+    if (pathname.startsWith("/api/admin/")) {
+      const body = await readBoundedBody(request, 16_384);
+      if (!body.ok) return panelJSON({ error: "INVALID" }, body.status);
+      return adminApi(request, env, body.text, nowMs, opts?.fetchImpl).catch(panelFailure);
+    }
+    if (pathname === "/api/relay/account" && request.method === "POST") {
+      const auth = await authenticateRelayRequest(request, env, 8192, nowMs);
+      if (!auth.ok) return auth.response;
+      try {
+        const data = JSON.parse(auth.rawBody);
+        if (!isPlainObject(data)) return panelJSON({ error: "INVALID" }, 400);
+        return panelJSON(await deviceAction(env, auth.repo, data, nowMs));
+      } catch (error) {
+        return panelFailure(error);
+      }
+    }
     if (request.method === "GET" && pathname === "/health") {
       return Response.json({ ok: true });
     }
@@ -473,19 +531,18 @@ export async function handleFetchRequest(
  * Executes one 5-minute scheduled tick in either `PULL_RELAY` or `DIRECT` mode,
  * always evaluating local D1 reminders first.
  */
-export async function runScheduledTick(
-  env: Env,
-  opts?: WorkerRuntimeOptions,
-): Promise<ScheduledTickResult> {
+export async function runScheduledTick(env: Env, opts?: WorkerRuntimeOptions): Promise<ScheduledTickResult> {
   const nowMs = opts?.nowMs ?? Date.now();
   const repo = new BotRepository(env.DB);
   const snapshots = new SnapshotRepository(env.DB);
   const settings = await repo.getSettings();
   const tg = new TelegramClient(env.TG_BOT_TOKEN, opts?.fetchImpl);
 
+  await cleanupPanel(env.DB, nowMs);
   const sendAlert = async (alert: PendingAlert): Promise<void> => {
     await tg.sendMessage(env.ALLOWED_CHAT_ID, alert.text, {
       parseMode: alert.parseMode === "HTML" ? "HTML" : undefined,
+      replyMarkup: alertKeyboard(alert.category, alert.dedupKey),
       disableWebPagePreview: true,
     });
   };
@@ -503,21 +560,24 @@ export async function runScheduledTick(
     const relay = await repo.getRelayState();
     const offlineThresholdMs = settings.relayOfflineAlertHours * HOUR_MS;
 
-    const referenceTime = relay.lastHeartbeatAt ?? await repo.getTransportChangedAt();
+    const referenceTime = relay.lastHeartbeatAt ?? (await repo.getTransportChangedAt());
     if (
       referenceTime !== null &&
       nowMs - referenceTime > offlineThresholdMs &&
       relay.offlineAlertSentAt === null
     ) {
-      const offlineMsg = relay.lastHeartbeatAt === null
-        ? "⚠️ رله هنوز متصل نشده است. برای دریافت اطلاعات تازه، رله را روی گوشی یا لپ‌تاپ اجرا کنید یا اتصال مستقیم را انتخاب کنید."
-        : `⚠️ بیش از ${settings.relayOfflineAlertHours} ساعت از آخرین اتصال رابط آی‌پی ایران می‌گذرد. یادآوری‌ها با اطلاعات قبلی ادامه دارند.`;
+      const offlineMsg =
+        relay.lastHeartbeatAt === null
+          ? "⚠️ رله هنوز متصل نشده است. برای دریافت اطلاعات تازه، رله را روی گوشی یا لپ‌تاپ اجرا کنید یا اتصال مستقیم را انتخاب کنید."
+          : `⚠️ بیش از ${settings.relayOfflineAlertHours} ساعت از آخرین اتصال رابط آی‌پی ایران می‌گذرد. یادآوری‌ها با اطلاعات قبلی ادامه دارند.`;
       const suffix = settings.transportMode === "POOYA_RELAY" ? "\nارتباط VU همچنان مستقیم است." : "";
       try {
         await tg.sendMessage(env.ALLOWED_CHAT_ID, offlineMsg + suffix, {
-          parseMode: "HTML", disableWebPagePreview: true,
+          parseMode: "HTML",
+          disableWebPagePreview: true,
         });
         await repo.markRelayOfflineNotified(nowMs);
+        await repo.appendLog("warn", "relay", "ارتباط دستگاه رله قطع شده", undefined, nowMs);
         relayOfflineNotified = true;
       } catch {
         await repo.appendLog("warn", "relay", "Failed to send offline notice", undefined, nowMs);
@@ -584,11 +644,7 @@ export default {
     return handleFetchRequest(request, env, ctx);
   },
 
-  async scheduled(
-    controller: ScheduledController,
-    env: Env,
-    ctx: ExecutionContext,
-  ): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       runScheduledTick(env).catch((error) => {
         const rawMessage = error instanceof Error ? error.message : String(error);

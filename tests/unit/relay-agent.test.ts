@@ -49,6 +49,17 @@ describe("Pull-Relay Agent (relay/agent.ts)", () => {
     await rm(tmpDir, { recursive: true, force: true });
   });
 
+  it("never reuses local session cookies across a change of account version", async () => {
+    const key = await deriveSessionKeyBase64(baseConfig.relayAuthSecret);
+    const jar = new CookieJar([{ name: "sid", value: "test-cookie", domain: "pooya.um.ac.ir", path: "/" }]);
+    await saveLocalCookieJar(sessionFile, jar, key);
+    expect((await loadLocalCookieJar(sessionFile, key, "v1")).serialize()).toHaveLength(0);
+    await saveLocalCookieJar(sessionFile, jar, key, "v1");
+    expect((await loadLocalCookieJar(sessionFile, key, "v1")).serialize()).toHaveLength(1);
+    expect((await loadLocalCookieJar(sessionFile, key, "v2")).serialize()).toHaveLength(0);
+    expect((await loadLocalCookieJar(sessionFile, key)).serialize()).toHaveLength(0);
+  });
+
   it("1. signs GET /api/relay/jobs with valid HMAC-SHA256 headers verified by verifyRelaySignature", async () => {
     const fixedNow = 1_765_000_000_000;
     const capturedRequests: Array<{ url: string; method: string; headers: Headers }> = [];

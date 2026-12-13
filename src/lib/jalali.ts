@@ -90,7 +90,7 @@ function mod(a: number, b: number): number {
   return a - Math.trunc(a / b) * b;
 }
 
-function toPersianDigits(value: number | string): string {
+export function toPersianDigits(value: number | string): string {
   return String(value).replace(/\d/g, (d) => String.fromCharCode(0x06f0 + Number(d)));
 }
 
@@ -412,7 +412,7 @@ export function formatJalaliDateTime(epochMs: number): string {
   return `${dateText}، ${hh}:${mm}`;
 }
 
-function parseHhMmMinutes(raw: string | null): number | null {
+export function parseHhMmMinutes(raw: string | null): number | null {
   if (!raw) return null;
   const match = toEnglishDigits(raw.trim()).match(/^(\d{1,2}):(\d{2})$/);
   if (!match) return null;

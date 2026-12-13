@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>مدیریت دستیار دانشگاه</title>
+    <link rel="preload" href="vazirmatn.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="panel.css" />
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="panel.js" type="module"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="cap" viewBox="0 0 24 24">
+        <path d="M1 9 12 4l11 5-11 5L1 9Zm5 3v5q6 5 12 0v-5M22 10v6" />
+      </symbol>
+      <symbol id="user" viewBox="0 0 24 24">
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 21a8 7 0 0 1 16 0" />
+      </symbol>
+      <symbol id="clock" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2" /></symbol>
+      <symbol id="signal" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5" /></symbol>
+      <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 9A8.5 8.5 0 1 0 20 16M20 3v6h-6" /></symbol>
+      <symbol id="lock" viewBox="0 0 24 24">
+        <rect x="4" y="10" width="16" height="11" rx="3" />
+        <path d="M7 10V7a5 5 0 1 1 10 0v3m-5 4v3" />
+      </symbol>
+      <symbol id="eye" viewBox="0 0 24 24">
+        <path d="M2 12q10-16 20 0-10 16-20 0Z" />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="device" viewBox="0 0 24 24">
+        <rect x="5" y="2" width="14" height="20" rx="3" />
+        <path d="M11 18h2" />
+      </symbol>
+    </svg>
+    <main>
+      <header>
+        <span class="brand"
+          ><svg><use href="#cap" /></svg
+        ></span>
+        <div>
+          <h1>دستیار دانشگاه</h1>
+          <p id="date"></p>
+        </div>
+        <button id="refreshBtn" aria-label="تازه‌سازی">
+          <svg><use href="#refresh" /></svg>
+        </button>
+      </header>
+      <div id="notice" role="status">دارم پنل رو باز می‌کنم…</div>
+      <div id="app" hidden>
+        <nav aria-label="بخش‌های پنل">
+          <button data-tab="account">
+            <svg><use href="#user" /></svg>حساب
+          </button>
+          <button data-tab="logs">
+            <svg><use href="#clock" /></svg>گزارش‌ها
+          </button>
+          <button data-tab="status">
+            <svg><use href="#signal" /></svg>اتصال
+          </button>
+        </nav>
+        <section id="account" hidden>
+          <div class="hero">
+            <span class="caption">حساب دانشگاه</span>
+            <bdi id="identity" dir="ltr"></bdi>
+            <span class="pill" id="mode"></span>
+          </div>
+          <p id="lastChange" role="status" hidden></p>
+          <div id="waiting" class="box" hidden>
+            <h2>منتظر تأیید دستگاه</h2>
+            <p id="expiry"></p>
+            <button class="secondary" id="cancel">لغو تغییر</button>
+          </div>
+          <form id="change" autocomplete="off" class="box">
+            <h2>ویرایش اطلاعات ورود</h2>
+            <p id="explain">
+              این اطلاعات فقط برای ورود ربات به پویا و VU استفاده می‌شه. رمز دانشگاهت تغییر نمی‌کنه.
+            </p>
+            <label for="username">نام کاربری</label>
+            <div class="field">
+              <svg><use href="#user" /></svg
+              ><input
+                id="username"
+                dir="ltr"
+                maxlength="128"
+                placeholder="شماره دانشجویی یا نام کاربری"
+                required
+                autocapitalize="off"
+                spellcheck="false"
+              />
+            </div>
+            <label for="password">رمز عبور</label>
+            <div class="field">
+              <svg><use href="#lock" /></svg
+              ><input
+                id="password"
+                dir="ltr"
+                type="password"
+                autocomplete="off"
+                maxlength="512"
+                required
+                placeholder="رمز عبور دانشگاه"
+              /><button id="reveal" type="button" aria-label="نمایش رمز" aria-pressed="false">
+                <svg><use href="#eye" /></svg>
+              </button>
+            </div>
+            <details id="switcher">
+              <summary>نام کاربری‌ات هم عوض شده؟</summary>
+              <label class="check"
+                ><input type="checkbox" id="confirm" />اگر نام کاربری تغییر کرده، بعد از ورود موفق داده‌های
+                درسی و یادآورهای حساب قبلی از ربات پاک بشن. تنظیمات شخصی بمونن.</label
+              >
+            </details>
+            <button id="save" class="primary">بررسی و ذخیره</button>
+          </form>
+          <details class="box" id="pairing" hidden>
+            <summary>
+              <svg><use href="#device" /></svg><span id="deviceTitle">اتصال دستگاه</span>
+            </summary>
+            <p>روی گوشی یا لپ‌تاپ رله، در پوشهٔ پروژه این دستور رو اجرا کن. کد تا ده دقیقه معتبره.</p>
+            <code dir="ltr">npm run relay -- --pair</code>
+            <form id="pair">
+              <label for="code">کد اتصال دستگاه</label>
+              <div class="field">
+                <input
+                  id="code"
+                  dir="ltr"
+                  minlength="12"
+                  maxlength="12"
+                  required
+                  autocomplete="off"
+                  autocapitalize="off"
+                />
+              </div>
+              <button class="secondary">تأیید دستگاه</button>
+            </form>
+          </details>
+          <p class="foot">
+            <svg><use href="#lock" /></svg>رمزت در چت و گزارش‌ها ثبت نمی‌شه.
+          </p>
+        </section>
+        <section id="logs" hidden>
+          <h2>گزارش فعالیت</h2>
+          <p>اتفاق‌های مهم ۳۰ روز اخیر</p>
+          <div id="filters">
+            <button data-filter="all">همه</button><button data-filter="errors">خطاها</button>
+            <button data-filter="sync">همگام‌سازی</button><button data-filter="account">حساب</button
+            ><button data-filter="settings">تنظیمات</button>
+          </div>
+          <div id="timeline" class="box" aria-live="polite"></div>
+          <button id="more" class="secondary" hidden>نمایش موارد بیشتر</button>
+        </section>
+        <section id="status" hidden>
+          <div class="hero">
+            <span class="caption">وضعیت دستیار</span><strong id="health"></strong
+            ><span class="pill" id="method"></span>
+          </div>
+          <div class="box">
+            <h2>ارتباط با دانشگاه</h2>
+            <div id="connections"></div>
+            <p id="advice"></p>
+          </div>
+          <div class="box">
+            <h2>آخرین دریافت موفق</h2>
+            <div id="sync"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

@@ -309,8 +309,8 @@ describe("Telegram formatters", () => {
       errorCount: 2,
       nowMs,
     });
-    expect(admin.text).toContain("ACTIVE");
-    expect(admin.text).toContain("DIRECT");
+    expect(admin.text).toContain("فعال");
+    expect(admin.text).toContain("اتصال مستقیم");
     expect(admin.text).toContain("روشن");
     const adminCallbacks = admin.replyMarkup.inline_keyboard.flat().map((b) => b.callback_data);
     expect(adminCallbacks).toContain("adm:toggle_pause");

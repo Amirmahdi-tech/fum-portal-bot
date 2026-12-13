@@ -80,6 +80,46 @@ describe("Scheduler: Reminders, Planner & Executor (Miniflare D1)", () => {
     snapshots = new SnapshotRepository(env.DB);
   });
 
+  it("sends a class reminder once before a matching class and respects pause, quiet hours and parity", async () => {
+    const now = tehranMs(2026, 12, 14, 9, 45);
+    await snapshots.replacePooyaSchedule([
+      {
+        id: "a",
+        pooyaKey: "a",
+        courseName: "ریاضی",
+        weekType: "even",
+        dayOfWeek: 2,
+        startTime: "10:00",
+        endTime: "12:00",
+        room: "204",
+        teacher: "نوری",
+        locationFull: null,
+      },
+    ]);
+    const alerts = async (time = now) =>
+      (await collectDueReminders(repo, snapshots, time)).filter((a) => a.category === "class");
+    expect(await alerts()).toHaveLength(0);
+    await repo.updateSettings({ parityOverride: "odd" });
+    expect(await alerts()).toHaveLength(0);
+    await repo.updateSettings({ parityOverride: "even", botState: "PAUSED" });
+    expect(await alerts()).toHaveLength(0);
+    await repo.updateSettings({ botState: "ACTIVE", quietHoursStart: "09:00", quietHoursEnd: "09:50" });
+    expect(await alerts()).toHaveLength(0);
+    await repo.updateSettings({ quietHoursStart: null, quietHoursEnd: null, classReminderMinutes: null });
+    expect(await alerts()).toHaveLength(0);
+    await repo.updateSettings({ classReminderMinutes: 15 });
+    expect(await alerts(now - MIN_MS)).toHaveLength(0);
+    expect(await alerts(now + 15 * MIN_MS)).toHaveLength(0);
+    const batch = await alerts();
+    expect(batch).toHaveLength(1);
+    expect(batch[0]?.text).toContain("۲۰۴");
+    const results = await Promise.all(
+      [0, 1].map(() => dispatchPendingAlerts(repo, batch, async () => {}, now)),
+    );
+    expect(results.reduce((sum, r) => sum + r.sent, 0)).toBe(1);
+    expect(await alerts(now + 5 * MIN_MS)).toHaveLength(0);
+  });
+
   it("1. skips portal polling during Quiet Hours (02:00 Tehran) while collectDueReminders still runs", async () => {
     // 2026-12-14 is Monday 1405/09/23, 02:00 Tehran (inside 00:30..07:00 quiet hours)
     const nowMs = tehranMs(2026, 12, 14, 2, 0);

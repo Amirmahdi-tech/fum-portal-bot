@@ -4,6 +4,7 @@ import type {
   BotSettings,
   EnabledModules,
   ModuleName,
+  LogCategory,
   PortalJob,
   RelayState,
   RuntimeLogRow,
@@ -11,7 +12,9 @@ import type {
   StoredCookie,
 } from "../types/domain";
 
-const MAX_RUNTIME_LOGS = 200;
+const MAX_RUNTIME_LOGS = 500;
+export const LOG_AGE_MS = 30 * 86_400_000;
+export const CLASS_TIMES = [10, 15, 30, 45, 60];
 const SESSION_SCOPES: readonly SessionScope[] = ["pooya", "vu", "oauth"];
 const MODULE_NAMES: readonly ModuleName[] = [
   "vu",
@@ -34,6 +37,7 @@ export const DEFAULT_BOT_SETTINGS: BotSettings = Object.freeze({
   quietHoursStart: "00:30",
   quietHoursEnd: "07:00",
   timezone: "Asia/Tehran",
+  classReminderMinutes: 15,
   morningBriefTime: "07:45",
   nightBriefTime: "21:00",
   tuesdayFoodRemindTime: "16:00",
@@ -99,6 +103,7 @@ interface JobScheduleRow {
 }
 
 interface RuntimeLogDbRow {
+  category: LogCategory;
   id: number;
   level: string;
   module: string;
@@ -173,6 +178,7 @@ const SETTING_PARSERS: { [K in keyof BotSettings]: SettingParser<K> } = {
   quietHoursStart: (v) => (isNullableString(v) ? v : undefined),
   quietHoursEnd: (v) => (isNullableString(v) ? v : undefined),
   timezone: (v) => (isString(v) ? v : undefined),
+  classReminderMinutes: (v) => (v === null || (isFiniteNumber(v) && CLASS_TIMES.includes(v)) ? v : undefined),
   morningBriefTime: (v) => (isString(v) ? v : undefined),
   nightBriefTime: (v) => (isString(v) ? v : undefined),
   tuesdayFoodRemindTime: (v) => (isString(v) ? v : undefined),
@@ -180,8 +186,7 @@ const SETTING_PARSERS: { [K in keyof BotSettings]: SettingParser<K> } = {
   preLunchRemindTime: (v) => (isNullableString(v) ? v : undefined),
   weeklyScheduleDay: (v) => (isFiniteNumber(v) ? v : undefined),
   weeklyScheduleTime: (v) => (isString(v) ? v : undefined),
-  deadlineStagesHours: (v) =>
-    Array.isArray(v) && v.every(isFiniteNumber) ? [...v] : undefined,
+  deadlineStagesHours: (v) => (Array.isArray(v) && v.every(isFiniteNumber) ? [...v] : undefined),
   absenceWarningThreshold: (v) => (isFiniteNumber(v) ? v : undefined),
   relayOfflineAlertHours: (v) => (isFiniteNumber(v) ? v : undefined),
   foodAutoRemind: (v) => (isBoolean(v) ? v : undefined),
@@ -245,10 +250,7 @@ export class BotRepository {
     return merged;
   }
 
-  async updateSettings(
-    patch: Partial<BotSettings>,
-    nowMs: number = Date.now(),
-  ): Promise<BotSettings> {
+  async updateSettings(patch: Partial<BotSettings>, nowMs: number = Date.now()): Promise<BotSettings> {
     const statements: D1PreparedStatement[] = [];
     for (const [key, value] of Object.entries(patch)) {
       if (!Object.hasOwn(SETTING_PARSERS, key) || value === undefined) {
@@ -300,9 +302,7 @@ export class BotRepository {
     encKey: string,
   ): Promise<{ cookies: StoredCookie[]; lastOkAt: number | null; updatedAt: number } | null> {
     const row = await this.db
-      .prepare(
-        "SELECT ciphertext, iv, updated_at, last_ok_at FROM encrypted_sessions WHERE scope = ?",
-      )
+      .prepare("SELECT ciphertext, iv, updated_at, last_ok_at FROM encrypted_sessions WHERE scope = ?")
       .bind(scope)
       .first<EncryptedSessionRow>();
 
@@ -393,11 +393,7 @@ export class BotRepository {
       .run();
   }
 
-  async claimAlertDedup(
-    dedupKey: string,
-    category: string,
-    nowMs: number = Date.now(),
-  ): Promise<boolean> {
+  async claimAlertDedup(dedupKey: string, category: string, nowMs: number = Date.now()): Promise<boolean> {
     const res = await this.db
       .prepare(
         `INSERT OR IGNORE INTO sent_alerts (dedup_key, category, sent_at)
@@ -430,9 +426,7 @@ export class BotRepository {
       throw new RangeError(`Nonce ttlMs must be a non-negative finite number, got ${ttlMs}`);
     }
 
-    const deleteExpired = this.db
-      .prepare("DELETE FROM relay_nonces WHERE expires_at <= ?")
-      .bind(nowMs);
+    const deleteExpired = this.db.prepare("DELETE FROM relay_nonces WHERE expires_at <= ?").bind(nowMs);
     const insertNonce = this.db
       .prepare("INSERT OR IGNORE INTO relay_nonces (nonce, expires_at) VALUES (?, ?)")
       .bind(nonce, nowMs + ttlMs);
@@ -447,43 +441,49 @@ export class BotRepository {
     message: string,
     meta?: Record<string, unknown>,
     nowMs: number = Date.now(),
+    category: LogCategory = module === "admin" ? "settings" : "system",
   ): Promise<void> {
     const metaJson = meta !== undefined ? JSON.stringify(meta) : null;
     const insertStmt = this.db
       .prepare(
-        `INSERT INTO runtime_logs (level, module, message, meta_json, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO runtime_logs (level, module, message, meta_json, created_at, category)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .bind(level, module, message, metaJson, nowMs);
+      .bind(level, module, message, metaJson, nowMs, category);
 
     // Keep only the latest MAX_RUNTIME_LOGS rows atomically with insertion.
     const pruneStmt = this.db
       .prepare(
         `DELETE FROM runtime_logs
-         WHERE id NOT IN (
+         WHERE created_at < ? OR id NOT IN (
            SELECT id FROM runtime_logs
            ORDER BY created_at DESC, id DESC
            LIMIT ?
          )`,
       )
-      .bind(MAX_RUNTIME_LOGS);
+      .bind(nowMs - LOG_AGE_MS, MAX_RUNTIME_LOGS);
 
     await this.db.batch([insertStmt, pruneStmt]);
   }
 
-  async getRecentLogs(limit: number = 10): Promise<RuntimeLogRow[]> {
+  async getRecentLogs(
+    limit = 10,
+    filter: LogCategory | "errors" | "all" = "all",
+    offset = 0,
+  ): Promise<RuntimeLogRow[]> {
     const safeLimit = Math.max(0, Math.floor(limit));
     if (safeLimit === 0) {
       return [];
     }
     const res = await this.db
       .prepare(
-        `SELECT id, level, module, message, meta_json, created_at
+        `SELECT id, level, module, message, meta_json, created_at, category
          FROM runtime_logs
+         WHERE (? = 'all' OR category = ? OR (? = 'errors' AND level IN ('warn','error')))
          ORDER BY created_at DESC, id DESC
-         LIMIT ?`,
+         LIMIT ? OFFSET ?`,
       )
-      .bind(safeLimit)
+      .bind(filter, filter, filter, safeLimit, offset)
       .all<RuntimeLogDbRow>();
 
     return res.results.map((row) => ({
@@ -491,21 +491,41 @@ export class BotRepository {
       level: row.level,
       module: row.module,
       message: row.message,
+      category: row.category,
       metaJson: row.meta_json,
       createdAt: row.created_at,
     }));
   }
 
+  async lastSuccess(): Promise<Record<string, number>> {
+    const rows = await this.db
+      .prepare("SELECT section, checked_at FROM sync_success")
+      .all<{ section: string; checked_at: number }>();
+    return Object.fromEntries(rows.results.map((r) => [r.section, r.checked_at]));
+  }
+
+  async noteSuccess(sections: string[], time: number): Promise<void> {
+    if (sections.length)
+      await this.db.batch(
+        sections.map((section) =>
+          this.db
+            .prepare(
+              "INSERT INTO sync_success VALUES(?, ?) ON CONFLICT(section) DO UPDATE SET checked_at=max(checked_at,excluded.checked_at)",
+            )
+            .bind(section, time),
+        ),
+      );
+  }
+
   async getTransportChangedAt(): Promise<number | null> {
-    return this.db.prepare("SELECT updated_at FROM settings WHERE key = 'transportMode'")
+    return this.db
+      .prepare("SELECT updated_at FROM settings WHERE key = 'transportMode'")
       .first<number>("updated_at");
   }
 
   async getRelayState(): Promise<RelayState> {
     const row = await this.db
-      .prepare(
-        "SELECT last_heartbeat_at, status, offline_alert_sent_at FROM relay_state WHERE id = 1",
-      )
+      .prepare("SELECT last_heartbeat_at, status, offline_alert_sent_at FROM relay_state WHERE id = 1")
       .first<RelayStateRow>();
 
     if (!row) {

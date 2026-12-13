@@ -2,6 +2,9 @@ import type { BotRepository } from "../db/repository";
 import type { SnapshotRepository } from "../db/snapshots";
 import {
   flipParity,
+  parseHhMmMinutes,
+  toPersianDigits,
+  isWithinQuietHours,
   formatJalaliDate,
   formatJalaliDateTime,
   getTehranParts,
@@ -9,15 +12,9 @@ import {
   parityForDate,
   type TehranDateParts,
 } from "../lib/jalali";
-import { escapeTelegramHtml, toEnglishDigits } from "../lib/text";
-import {
-  detectNextWeekMenuOpened,
-  findUnreservedNextWeekDays,
-} from "../portal/pooya/food";
-import {
-  filterScheduleForDay,
-  filterScheduleForParity,
-} from "../portal/pooya/schedule";
+import { escapeTelegramHtml } from "../lib/text";
+import { detectNextWeekMenuOpened, findUnreservedNextWeekDays } from "../portal/pooya/food";
+import { filterScheduleForDay, filterScheduleForParity } from "../portal/pooya/schedule";
 import type {
   BotSettings,
   FoodMenuDay,
@@ -33,15 +30,7 @@ const HOUR_MS = 3_600_000;
 const CANCELLED_FOOD_RE =
   /لغو|حذف|باطل|ابطال|کنسل|نشده|ندارد|خالی|عدم|cancel|deleted|rejected|unreserved|none/i;
 
-const PERSIAN_WEEKDAYS = [
-  "شنبه",
-  "یکشنبه",
-  "دوشنبه",
-  "سه‌شنبه",
-  "چهارشنبه",
-  "پنجشنبه",
-  "جمعه",
-] as const;
+const PERSIAN_WEEKDAYS = ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه"] as const;
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -49,16 +38,6 @@ function pad2(n: number): string {
 
 function pad4(n: number): string {
   return String(n).padStart(4, "0");
-}
-
-function parseHhMmMinutes(raw: string | null): number | null {
-  if (!raw) return null;
-  const match = toEnglishDigits(raw.trim()).match(/^(\d{1,2}):(\d{2})$/);
-  if (!match) return null;
-  const h = Number.parseInt(match[1]!, 10);
-  const m = Number.parseInt(match[2]!, 10);
-  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
-  return h * 60 + m;
 }
 
 function isWithinTimeWindow(
@@ -111,23 +90,11 @@ export function getNextWeekJalaliRange(nowMs: number): {
   const tehran = getTehranParts(new Date(nowMs));
   const daysUntilNextSat = 7 - tehran.dayOfWeek;
 
-  const satUtc = new Date(
-    Date.UTC(tehran.gy, tehran.gm - 1, tehran.gd + daysUntilNextSat),
-  );
-  const friUtc = new Date(
-    Date.UTC(satUtc.getUTCFullYear(), satUtc.getUTCMonth(), satUtc.getUTCDate() + 6),
-  );
+  const satUtc = new Date(Date.UTC(tehran.gy, tehran.gm - 1, tehran.gd + daysUntilNextSat));
+  const friUtc = new Date(Date.UTC(satUtc.getUTCFullYear(), satUtc.getUTCMonth(), satUtc.getUTCDate() + 6));
 
-  const satJalali = gregorianToJalali(
-    satUtc.getUTCFullYear(),
-    satUtc.getUTCMonth() + 1,
-    satUtc.getUTCDate(),
-  );
-  const friJalali = gregorianToJalali(
-    friUtc.getUTCFullYear(),
-    friUtc.getUTCMonth() + 1,
-    friUtc.getUTCDate(),
-  );
+  const satJalali = gregorianToJalali(satUtc.getUTCFullYear(), satUtc.getUTCMonth() + 1, satUtc.getUTCDate());
+  const friJalali = gregorianToJalali(friUtc.getUTCFullYear(), friUtc.getUTCMonth() + 1, friUtc.getUTCDate());
 
   return {
     startJalali: `${pad4(satJalali.jy)}/${pad2(satJalali.jm)}/${pad2(satJalali.jd)}`,
@@ -159,8 +126,7 @@ export function resolveCurrentParity(
 
 function formatSlotLine(slot: ScheduleSlot): string {
   const roomPart = slot.room ? ` — کلاس ${escapeTelegramHtml(slot.room)}` : "";
-  const parityPart =
-    slot.weekType === "even" ? " (زوج)" : slot.weekType === "odd" ? " (فرد)" : "";
+  const parityPart = slot.weekType === "even" ? " (زوج)" : slot.weekType === "odd" ? " (فرد)" : "";
   return `• <b>${escapeTelegramHtml(slot.courseName)}</b>${parityPart}: ${escapeTelegramHtml(slot.startTime)} تا ${escapeTelegramHtml(slot.endTime)}${roomPart}`;
 }
 
@@ -204,9 +170,9 @@ function buildVuDeadlineAlerts(
   deadlineStagesHours: readonly number[],
   nowMs: number,
 ): PendingAlert[] {
-  const stages = Array.from(
-    new Set(deadlineStagesHours.filter((h) => Number.isFinite(h) && h > 0)),
-  ).sort((a, b) => b - a);
+  const stages = Array.from(new Set(deadlineStagesHours.filter((h) => Number.isFinite(h) && h > 0))).sort(
+    (a, b) => b - a,
+  );
   if (stages.length === 0) return [];
 
   const alerts: PendingAlert[] = [];
@@ -263,8 +229,7 @@ function buildMorningBriefingAlert(params: {
     return null;
   }
 
-  const parityLabel =
-    parity === "even" ? " (هفته زوج)" : parity === "odd" ? " (هفته فرد)" : "";
+  const parityLabel = parity === "even" ? " (هفته زوج)" : parity === "odd" ? " (هفته فرد)" : "";
   const lines: string[] = [
     `☀️ <b>خلاصه روزانه — ${escapeTelegramHtml(formatJalaliDate(new Date(nowMs), true))}</b>${parityLabel}`,
   ];
@@ -349,15 +314,11 @@ export async function collectDueReminders(
   const nextWeek = getNextWeekJalaliRange(nowMs);
   const candidates: PendingAlert[] = [];
 
-  const upcomingDeadlines = settings.enabledModules.vu
-    ? await snapshots.listUpcomingVuDeadlines(nowMs)
-    : [];
+  const upcomingDeadlines = settings.enabledModules.vu ? await snapshots.listUpcomingVuDeadlines(nowMs) : [];
 
   // 1. VU multi-stage deadline reminders
   if (settings.enabledModules.vu) {
-    candidates.push(
-      ...buildVuDeadlineAlerts(upcomingDeadlines, settings.deadlineStagesHours, nowMs),
-    );
+    candidates.push(...buildVuDeadlineAlerts(upcomingDeadlines, settings.deadlineStagesHours, nowMs));
   }
 
   const inMorningWindow = isWithinTimeWindow(tehran, settings.morningBriefTime, 20);
@@ -370,12 +331,16 @@ export async function collectDueReminders(
     tehran.dayOfWeek === settings.weeklyScheduleDay &&
     isWithinTimeWindow(tehran, settings.weeklyScheduleTime, 30);
 
-  const needsTermOrSchedule = inMorningWindow || inWeeklyScheduleWindow;
+  const lead = settings.classReminderMinutes;
+  const checkClasses =
+    lead !== null &&
+    settings.botState === "ACTIVE" &&
+    settings.enabledModules.pooyaSchedule &&
+    !isWithinQuietHours(tehran, settings.quietHoursStart, settings.quietHoursEnd);
+  const needsTermOrSchedule = inMorningWindow || inWeeklyScheduleWindow || checkClasses;
   const termState = needsTermOrSchedule ? await snapshots.getPooyaTermState() : null;
   const scheduleSlots =
-    needsTermOrSchedule && settings.enabledModules.pooyaSchedule
-      ? await snapshots.listPooyaSchedule()
-      : [];
+    needsTermOrSchedule && settings.enabledModules.pooyaSchedule ? await snapshots.listPooyaSchedule() : [];
 
   const todayReservation =
     (inMorningWindow || inPreLunchWindow) && settings.enabledModules.pooyaFood && !settings.foodExpiredOn
@@ -383,15 +348,41 @@ export async function collectDueReminders(
       : null;
   const activeTodayMeal = isActiveReservation(todayReservation) ? todayReservation : null;
 
+  if (checkClasses) {
+    const minute = tehran.hour * 60 + tehran.minute;
+    const parity = resolveCurrentParity(settings, termState, nowMs);
+    const classes =
+      parity === null
+        ? scheduleSlots.filter((s) => s.dayOfWeek === tehran.dayOfWeek && s.weekType === "all")
+        : filterScheduleForDay(scheduleSlots, tehran.dayOfWeek, parity);
+    for (const slot of classes) {
+      const remaining = (parseHhMmMinutes(slot.startTime) ?? -1) - minute;
+      if (remaining <= 0 || remaining > lead) continue;
+      const room = slot.room ?? slot.locationFull;
+      candidates.push({
+        dedupKey: "class:" + tehran.isoDate + ":" + slot.id,
+        category: "class",
+        createdAt: nowMs,
+        parseMode: "HTML",
+        text: [
+          "⏰ <b>" + escapeTelegramHtml(slot.courseName) + "</b>",
+          toPersianDigits(remaining) + " دقیقه تا شروع · " + toPersianDigits(slot.startTime),
+          room && "کلاس " + escapeTelegramHtml(toPersianDigits(room)),
+          slot.teacher && "استاد " + escapeTelegramHtml(slot.teacher),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      });
+    }
+  }
+
   // 2. Daily Morning Briefing
   if (inMorningWindow) {
     const parity = resolveCurrentParity(settings, termState, nowMs);
     const todayClasses = settings.enabledModules.pooyaSchedule
       ? parity !== null
         ? filterScheduleForDay(scheduleSlots, tehran.dayOfWeek, parity)
-        : scheduleSlots.filter(
-            (slot) => slot.dayOfWeek === tehran.dayOfWeek && slot.weekType === "all",
-          )
+        : scheduleSlots.filter((slot) => slot.dayOfWeek === tehran.dayOfWeek && slot.weekType === "all")
       : [];
     const urgentDeadlines = upcomingDeadlines.filter(
       (d) =>
@@ -431,14 +422,15 @@ export async function collectDueReminders(
   }
 
   // 4 & 5. Tuesday backup food-open & Wednesday unreserved-days reminders
-  if ((inTueFoodWindow || inWedFoodWindow) && settings.foodAutoRemind && settings.enabledModules.pooyaFood && !settings.foodExpiredOn) {
+  if (
+    (inTueFoodWindow || inWedFoodWindow) &&
+    settings.foodAutoRemind &&
+    settings.enabledModules.pooyaFood &&
+    !settings.foodExpiredOn
+  ) {
     const menu = await snapshots.listFoodMenu(nextWeek.startJalali);
     if (inTueFoodWindow) {
-      const nextWeekMenu = detectNextWeekMenuOpened(
-        menu,
-        nextWeek.startJalali,
-        nextWeek.endJalali,
-      );
+      const nextWeekMenu = detectNextWeekMenuOpened(menu, nextWeek.startJalali, nextWeek.endJalali);
       candidates.push(buildTuesdayFoodOpenAlert(nextWeekMenu, nextWeek.startJalali, nowMs));
     }
     if (inWedFoodWindow) {
@@ -470,9 +462,7 @@ export async function collectDueReminders(
     const currentParity = resolveCurrentParity(settings, termState, nowMs);
     if (currentParity !== null) {
       const nextParity = flipParity(currentParity);
-      candidates.push(
-        buildWeeklyScheduleAlert(scheduleSlots, nextParity, nextWeek.startJalali, nowMs),
-      );
+      candidates.push(buildWeeklyScheduleAlert(scheduleSlots, nextParity, nextWeek.startJalali, nowMs));
     }
   }
 
@@ -509,12 +499,25 @@ export async function dispatchPendingAlerts(
       continue;
     }
 
+    // Two overlapping cron invocations can both see a class as due before Telegram replies.
+    const owner = alert.category === "class" ? crypto.randomUUID() : null;
+    const lock = "send:" + alert.dedupKey;
+    if (owner && !(await repo.acquireLock(lock, owner, 90_000, nowMs))) {
+      skipped += 1;
+      continue;
+    }
     try {
+      if (owner && (await repo.hasAlertDedup(alert.dedupKey))) {
+        skipped += 1;
+        continue;
+      }
       await sendFn(alert);
       await repo.claimAlertDedup(alert.dedupKey, alert.category, nowMs);
       sent += 1;
     } catch {
       failed += 1;
+    } finally {
+      if (owner) await repo.releaseLock(lock, owner);
     }
   }
 

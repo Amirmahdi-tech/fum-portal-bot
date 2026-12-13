@@ -500,7 +500,7 @@ describe("End-to-End Lifecycle Verification Suite (Miniflare D1)", () => {
     expect((await repo.getSettings()).foodInitialized).toBe(false);
     const nowMs = tehranMs(2026, 12, 13, 7, 35);
     await dispatchTelegramWebhook(mockEnv, world.fetchImpl, makeMessageUpdate("/food"), nowMs);
-    expect(world.sentMessages.at(-1)?.text).toContain("1405/09/20");
+    expect(world.sentMessages.at(-1)?.text).toContain("۱۴۰۵/۰۹/۲۰");
     world.state.pooyaFoodMenu = menu;
     await runScheduledTick(mockEnv, { nowMs, fetchImpl: world.fetchImpl, delayMs: 0 });
     expect((await repo.getSettings()).foodExpiredOn).toBeNull();
@@ -554,8 +554,19 @@ describe("End-to-End Lifecycle Verification Suite (Miniflare D1)", () => {
     expect(world.sentMessages[0]?.text).toContain("مبانی برنامه‌سازی");
     expect(world.sentMessages[1]?.text).toContain("برنامه کلاسی هفته جاری");
     expect(world.sentMessages[2]?.text).toContain("سلف یاس");
-    expect(world.sentMessages[3]?.text).toContain("مبانی برنامه‌سازی");
-    expect(world.sentMessages[3]?.text).toContain("18.5");
+    const gradeKeys = world.sentMessages[3]?.replyMarkup as {
+      inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+    };
+    const course = gradeKeys.inline_keyboard.flat().find((b) => b.text.includes("مبانی برنامه‌سازی"));
+    expect(course?.callback_data).toMatch(/^cmd:grades:/);
+    await dispatchTelegramWebhook(
+      mockEnv,
+      world.fetchImpl,
+      makeCallbackUpdate(course!.callback_data),
+      cmdNow,
+    );
+    expect(world.editedMessages.at(-1)?.text).toContain("مبانی برنامه‌سازی");
+    expect(world.editedMessages.at(-1)?.text).toContain("۱۸.۵");
     expect(world.sentMessages[4]?.text).toContain("مبانی برنامه‌سازی");
     expect(world.sentMessages[5]?.text).toContain("آزمون میان‌ترم");
   });

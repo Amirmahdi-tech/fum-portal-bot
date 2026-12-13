@@ -19,6 +19,11 @@ const EXPECTED_TABLES = [
   "pooya_attendance",
   "sent_alerts",
   "runtime_logs",
+  "portal_account",
+  "account_change",
+  "panel_sessions",
+  "relay_devices",
+  "sync_success",
 ] as const;
 
 describe("Worker smoke test", () => {
@@ -26,13 +31,13 @@ describe("Worker smoke test", () => {
     await applyTestMigrations(env.DB);
   });
 
-  it("creates all 16 D1 tables from 0001_initial.sql", async () => {
+  it("applies baseline and panel migrations", async () => {
     const result = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'd1_migrations' ORDER BY name",
     ).all<{ name: string }>();
 
     const tableNames = result.results.map((row) => row.name);
-    expect(tableNames).toHaveLength(16);
+    expect(tableNames).toHaveLength(EXPECTED_TABLES.length);
     expect(tableNames).toEqual([...EXPECTED_TABLES].sort());
   });
 

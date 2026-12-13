@@ -355,7 +355,7 @@ describe("Worker Entrypoint, Security Middleware & Pull-Relay API (Miniflare D1)
     expect(mock.telegramCalls).toHaveLength(1);
     expect(mock.telegramCalls[0]?.method).toBe("sendMessage");
     expect(String(mock.telegramCalls[0]?.body.chat_id)).toBe("777001");
-    expect(String(mock.telegramCalls[0]?.body.text)).toContain("دستیار هوشمند دانشگاه فردوسی مشهد");
+    expect(String(mock.telegramCalls[0]?.body.text)).toContain("برنامه هنوز دریافت نشده");
   });
 
   it("5. enforces Pull-Relay HMAC, timestamp skew, nonce anti-replay, and returns due + queued jobs on GET /api/relay/jobs", async () => {

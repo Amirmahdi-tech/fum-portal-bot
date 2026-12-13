@@ -150,6 +150,93 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
     expect(callbacks).toContain("cmd:deadlines");
   });
 
+  it("shows the next class, lunch, deadline and a personal greeting, with editable navigation", async () => {
+    const nowMs = tehranMs(2026, 12, 14, 9, 40);
+    const { tg, calls } = createMockTelegramClient();
+    await snapshots.replacePooyaSchedule([
+      {
+        id: "s",
+        pooyaKey: "s",
+        room: "204",
+        courseName: "مبانی",
+        weekType: "all",
+        locationFull: null,
+        teacher: null,
+        dayOfWeek: 2,
+        startTime: "10:00",
+        endTime: "11:00",
+      },
+    ]);
+    await snapshots.upsertFoodReservations([
+      {
+        jalaliDate: "1405/09/23",
+        foodName: "آش",
+        mealType: "ناهار",
+        status: "رزرو",
+        selfName: "یاس",
+        updatedAt: nowMs,
+      },
+    ]);
+    await snapshots.upsertVuCourse({
+      courseId: "1",
+      title: "تست",
+      url: "https://vu.um.ac.ir/",
+      isMuted: false,
+      initialized: true,
+      lastCheckedAt: nowMs,
+    });
+    await snapshots.upsertVuItems(
+      Array.from({ length: 6 }, (_, i) => ({
+        cmid: String(i),
+        courseId: "1",
+        title: "تمرین " + i,
+        url: "https://vu.um.ac.ir/mod/assign/view.php?id=" + i,
+        moduleType: "assign",
+        opensAt: null,
+        dueAt: nowMs + 600000 + i * 60000,
+        submissionStatus: i === 0 ? ("submitted" as const) : ("new" as const),
+        firstSeenAt: nowMs,
+        updatedAt: nowMs,
+        contentHash: "h",
+      })),
+    );
+    await handleTelegramUpdate(makeMessageUpdate("/start"), mockEnv, repo, snapshots, tg, { nowMs });
+    const text = String(calls[0]?.body.text);
+    expect(text).toContain("سلام Student");
+    expect(text).toContain("۲۰ دقیقه");
+    expect(text).toContain("۲۰۴");
+    expect(text).toContain("آش");
+    expect(text).toContain("تمرین ۱");
+    expect(text).not.toContain("تمرین ۰");
+    expect(text).not.toContain("/schedule");
+    await handleTelegramUpdate(makeCallbackUpdate("cmd:deadlines:p1"), mockEnv, repo, snapshots, tg, {
+      nowMs,
+    });
+    expect(calls[1]?.body.text).toContain("تمرین ۵");
+    expect(calls[1]?.body.message_id).toBe(55);
+    await handleTelegramUpdate(makeCallbackUpdate("cmd:deadlines:done"), mockEnv, repo, snapshots, tg, {
+      nowMs,
+    });
+    expect(calls[3]?.body.text).toContain("تمرین ۰");
+    expect(calls[3]?.body.text).not.toContain("تمرین ۱");
+    await handleTelegramUpdate(makeCallbackUpdate("cmd:schedule:current:2"), mockEnv, repo, snapshots, tg, {
+      nowMs,
+    });
+    expect(calls[5]?.body.text).toContain("مبانی");
+  });
+
+  it("opens HTTPS mini app tabs and persists the class reminder selector", async () => {
+    const { tg, calls } = createMockTelegramClient();
+    const opts = { panelUrl: "https://bot.example/admin/" };
+    await handleTelegramUpdate(makeCallbackUpdate("adm:home"), mockEnv, repo, snapshots, tg, opts);
+    const markup = JSON.stringify(calls[0]?.body.reply_markup);
+    for (const tab of ["account", "logs", "status"]) expect(markup).toContain(opts.panelUrl + "?tab=" + tab);
+    for (const lead of [10, 15, 30, 45, 60, 0]) {
+      await handleTelegramUpdate(makeCallbackUpdate("adm:class:" + lead), mockEnv, repo, snapshots, tg, opts);
+      expect((await repo.getSettings()).classReminderMinutes).toBe(lead || null);
+    }
+  });
+
   it("2. /schedule displays current week parity (زوج) and cmd:schedule:next edits message to flipped parity (فرد)", async () => {
     // 2026-12-14 is in the same week starting Saturday 2026-12-12
     const nowMs = tehranMs(2026, 12, 14, 10, 0);
@@ -240,12 +327,14 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
 
     expect(calls[0]?.method).toBe("sendMessage");
     const text = String(calls[0]?.body.text);
-    expect(text).toContain("ACTIVE");
-    expect(text).toContain("DIRECT");
+    expect(text).toContain("فعال");
+    expect(text).toContain("اتصال مستقیم");
     expect(text).toContain("فرد");
-    expect(text).toContain("pooya");
-    expect(text).toContain("آخرین تأیید");
-    expect(text).toContain("بدون نشست");
+    await handleTelegramUpdate(makeCallbackUpdate("adm:transport"), mockEnv, repo, snapshots, tg, { nowMs });
+    const details = String(calls.find((c) => c.method === "editMessageText")?.body.text);
+    expect(details).toContain("pooya");
+    expect(details).toContain("آخرین تأیید");
+    expect(details).toContain("بدون نشست");
     expect(text).toContain("خاموش");
   });
 
@@ -326,8 +415,8 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
     const loaded = await repo.loadEncryptedSession("pooya", mockEnv.SESSION_ENC_KEY);
     expect(loaded).not.toBeNull();
     expect(loaded?.lastOkAt).toBeNull();
-    await handleTelegramUpdate(makeMessageUpdate("/admin"), mockEnv, repo, snapshots, tg, { nowMs });
-    expect(calls.at(-1)?.body.text).toContain("تأیید نشده");
+    await handleTelegramUpdate(makeCallbackUpdate("adm:transport"), mockEnv, repo, snapshots, tg, { nowMs });
+    expect(calls.filter((c) => c.method === "editMessageText").at(-1)?.body.text).toContain("تأیید نشده");
     expect(loaded?.cookies).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: "PHPSESSID", value: "secret123", domain: "pooya.um.ac.ir" }),
@@ -489,7 +578,7 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
     expect(String(calls[0]?.body.text)).toContain("زرشک‌پلو با مرغ");
     expect(String(calls[0]?.body.text)).toContain("تمرین SQL");
     expect(String(calls[1]?.body.text)).toContain("سلف یاس");
-    expect(String(calls[2]?.body.text)).toContain("19");
+    expect(String(calls[2]?.body.text)).toContain("۱۹");
     expect(String(calls[3]?.body.text)).toContain("⚠️ نزدیک حد مجاز");
     expect(String(calls[4]?.body.text)).toContain("🔴");
     expect(String(calls[5]?.body.text)).toContain("شناخته نشد");
