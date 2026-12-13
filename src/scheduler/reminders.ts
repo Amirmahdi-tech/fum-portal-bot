@@ -1,0 +1,522 @@
+import type { BotRepository } from "../db/repository";
+import type { SnapshotRepository } from "../db/snapshots";
+import {
+  flipParity,
+  formatJalaliDate,
+  formatJalaliDateTime,
+  getTehranParts,
+  gregorianToJalali,
+  parityForDate,
+  type TehranDateParts,
+} from "../lib/jalali";
+import { escapeTelegramHtml, toEnglishDigits } from "../lib/text";
+import {
+  detectNextWeekMenuOpened,
+  findUnreservedNextWeekDays,
+} from "../portal/pooya/food";
+import {
+  filterScheduleForDay,
+  filterScheduleForParity,
+} from "../portal/pooya/schedule";
+import type {
+  BotSettings,
+  FoodMenuDay,
+  FoodReservationDay,
+  Parity,
+  PendingAlert,
+  PooyaTermInfo,
+  ScheduleSlot,
+  VuItemRecord,
+} from "../types/domain";
+
+const HOUR_MS = 3_600_000;
+const CANCELLED_FOOD_RE =
+  /لغو|حذف|باطل|ابطال|کنسل|نشده|ندارد|خالی|عدم|cancel|deleted|rejected|unreserved|none/i;
+
+const PERSIAN_WEEKDAYS = [
+  "شنبه",
+  "یکشنبه",
+  "دوشنبه",
+  "سه‌شنبه",
+  "چهارشنبه",
+  "پنجشنبه",
+  "جمعه",
+] as const;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function pad4(n: number): string {
+  return String(n).padStart(4, "0");
+}
+
+function parseHhMmMinutes(raw: string | null): number | null {
+  if (!raw) return null;
+  const match = toEnglishDigits(raw.trim()).match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const h = Number.parseInt(match[1]!, 10);
+  const m = Number.parseInt(match[2]!, 10);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+function isWithinTimeWindow(
+  tehran: TehranDateParts,
+  targetHhMm: string | null,
+  windowMinutes: number,
+): boolean {
+  const targetMin = parseHhMmMinutes(targetHhMm);
+  if (targetMin === null) return false;
+  const nowMin = tehran.hour * 60 + tehran.minute;
+  return nowMin >= targetMin && nowMin < targetMin + windowMinutes;
+}
+
+function formatRemainingTimeFa(remainingMs: number): string {
+  const totalMinutes = Math.max(1, Math.round(remainingMs / 60_000));
+  if (totalMinutes < 60) {
+    return `${totalMinutes} دقیقه`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes > 0 ? `${hours} ساعت و ${minutes} دقیقه` : `${hours} ساعت`;
+}
+
+function formatSubmissionStatusFa(status: VuItemRecord["submissionStatus"]): string {
+  switch (status) {
+    case "submitted":
+      return "ارسال‌شده";
+    case "draft":
+      return "پیش‌نویس (نهایی نشده)";
+    case "new":
+      return "ارسال‌نشده";
+    default:
+      return "نامشخص";
+  }
+}
+
+function isActiveReservation(res: FoodReservationDay | null): res is FoodReservationDay {
+  return res !== null && !CANCELLED_FOOD_RE.test(res.status);
+}
+
+/**
+ * Computes the upcoming Iranian week (Saturday..Friday) in Jalali `"YYYY/MM/DD"`
+ * and its Saturday ISO date using DST-free `Date.UTC` calendar arithmetic.
+ */
+export function getNextWeekJalaliRange(nowMs: number): {
+  startJalali: string;
+  endJalali: string;
+  startIso: string;
+} {
+  const tehran = getTehranParts(new Date(nowMs));
+  const daysUntilNextSat = 7 - tehran.dayOfWeek;
+
+  const satUtc = new Date(
+    Date.UTC(tehran.gy, tehran.gm - 1, tehran.gd + daysUntilNextSat),
+  );
+  const friUtc = new Date(
+    Date.UTC(satUtc.getUTCFullYear(), satUtc.getUTCMonth(), satUtc.getUTCDate() + 6),
+  );
+
+  const satJalali = gregorianToJalali(
+    satUtc.getUTCFullYear(),
+    satUtc.getUTCMonth() + 1,
+    satUtc.getUTCDate(),
+  );
+  const friJalali = gregorianToJalali(
+    friUtc.getUTCFullYear(),
+    friUtc.getUTCMonth() + 1,
+    friUtc.getUTCDate(),
+  );
+
+  return {
+    startJalali: `${pad4(satJalali.jy)}/${pad2(satJalali.jm)}/${pad2(satJalali.jd)}`,
+    endJalali: `${pad4(friJalali.jy)}/${pad2(friJalali.jm)}/${pad2(friJalali.jd)}`,
+    startIso: `${pad4(satUtc.getUTCFullYear())}-${pad2(satUtc.getUTCMonth() + 1)}-${pad2(satUtc.getUTCDate())}`,
+  };
+}
+
+/**
+ * Resolves current academic week parity (`"even"` | `"odd"`) from manual override
+ * or anchored Pooya term state using DST-free week arithmetic.
+ */
+export function resolveCurrentParity(
+  settings: BotSettings,
+  termState: PooyaTermInfo | null,
+  nowMs: number,
+): Parity | null {
+  if (settings.parityOverride) {
+    return settings.parityOverride;
+  }
+  if (!termState?.currentParity || !termState.parityWeekStartIso) {
+    return null;
+  }
+  return parityForDate(
+    { parity: termState.currentParity, weekStartIso: termState.parityWeekStartIso },
+    new Date(nowMs),
+  );
+}
+
+function formatSlotLine(slot: ScheduleSlot): string {
+  const roomPart = slot.room ? ` — کلاس ${escapeTelegramHtml(slot.room)}` : "";
+  const parityPart =
+    slot.weekType === "even" ? " (زوج)" : slot.weekType === "odd" ? " (فرد)" : "";
+  return `• <b>${escapeTelegramHtml(slot.courseName)}</b>${parityPart}: ${escapeTelegramHtml(slot.startTime)} تا ${escapeTelegramHtml(slot.endTime)}${roomPart}`;
+}
+
+function formatFoodMenuDaysLines(days: readonly FoodMenuDay[]): string[] {
+  return days.map((day) => {
+    const label = day.dayName ? `${day.dayName} (${day.jalaliDate})` : day.jalaliDate;
+    const dishes = day.items.map((item) => escapeTelegramHtml(item.name)).join(" / ");
+    return `• <b>${escapeTelegramHtml(label)}</b>: ${dishes}`;
+  });
+}
+
+/**
+ * Builds the shared Tuesday food-open alert (`pooya:food:tue_open:<startJalali>`)
+ * used by both Tuesday instant polling and the 16:00 backup reminder.
+ */
+export function buildTuesdayFoodOpenAlert(
+  menuDays: readonly FoodMenuDay[],
+  nextWeekStartJalali: string,
+  nowMs: number,
+): PendingAlert {
+  const lines = [
+    "🍽️ <b>یادآوری رزرو غذای هفته آینده (سلف یاس)</b>",
+    `منوی ناهار هفته آینده از تاریخ <code>${escapeTelegramHtml(nextWeekStartJalali)}</code> بررسی/باز شده است.`,
+  ];
+  if (menuDays.length > 0) {
+    lines.push("", "<b>برنامه ناهار سلف یاس:</b>", ...formatFoodMenuDaysLines(menuDays));
+  } else {
+    lines.push("لطفاً در سامانه پویا وضعیت رزرو غذای هفته آینده را بررسی کنید.");
+  }
+  return {
+    dedupKey: `pooya:food:tue_open:${nextWeekStartJalali}`,
+    category: "pooya_food",
+    text: lines.join("\n"),
+    parseMode: "HTML",
+    createdAt: nowMs,
+  };
+}
+
+function buildVuDeadlineAlerts(
+  deadlines: Array<VuItemRecord & { courseTitle: string }>,
+  deadlineStagesHours: readonly number[],
+  nowMs: number,
+): PendingAlert[] {
+  const stages = Array.from(
+    new Set(deadlineStagesHours.filter((h) => Number.isFinite(h) && h > 0)),
+  ).sort((a, b) => b - a);
+  if (stages.length === 0) return [];
+
+  const alerts: PendingAlert[] = [];
+  for (const item of deadlines) {
+    if (item.dueAt === null || item.dueAt <= nowMs) continue;
+    if (item.submissionStatus === "submitted") continue;
+
+    const remainingMs = item.dueAt - nowMs;
+    const remainingHours = remainingMs / HOUR_MS;
+
+    let matchedStage: number | null = null;
+    for (let i = 0; i < stages.length; i++) {
+      const stageH = stages[i]!;
+      const lowerBound = i + 1 < stages.length ? stages[i + 1]! : 0;
+      if (remainingHours > lowerBound && remainingHours <= stageH) {
+        matchedStage = stageH;
+        break;
+      }
+    }
+    if (matchedStage === null) continue;
+
+    const lines = [
+      `⏰ <b>یادآوری مهلت تکلیف/آزمون (${matchedStage} ساعت)</b>`,
+      `📚 درس: <b>${escapeTelegramHtml(item.courseTitle)}</b>`,
+      `📝 عنوان: <b>${escapeTelegramHtml(item.title)}</b>`,
+      `⏳ زمان باقی‌مانده: ${escapeTelegramHtml(formatRemainingTimeFa(remainingMs))}`,
+      `📅 مهلت: ${escapeTelegramHtml(formatJalaliDateTime(item.dueAt))}`,
+      `📌 وضعیت: ${escapeTelegramHtml(formatSubmissionStatusFa(item.submissionStatus))}`,
+      `🔗 <a href="${escapeTelegramHtml(item.url)}">مشاهده در VU</a>`,
+    ];
+
+    alerts.push({
+      dedupKey: `vu:deadline:${item.cmid}:${item.dueAt}:${matchedStage}h`,
+      category: "vu_deadline",
+      text: lines.join("\n"),
+      urgent: matchedStage <= 6,
+      parseMode: "HTML",
+      createdAt: nowMs,
+    });
+  }
+  return alerts;
+}
+
+function buildMorningBriefingAlert(params: {
+  tehran: TehranDateParts;
+  nowMs: number;
+  todayClasses: ScheduleSlot[];
+  parity: Parity | null;
+  todayMeal: FoodReservationDay | null;
+  urgentDeadlines: Array<VuItemRecord & { courseTitle: string }>;
+}): PendingAlert | null {
+  const { tehran, nowMs, todayClasses, parity, todayMeal, urgentDeadlines } = params;
+  if (todayClasses.length === 0 && !todayMeal && urgentDeadlines.length === 0) {
+    return null;
+  }
+
+  const parityLabel =
+    parity === "even" ? " (هفته زوج)" : parity === "odd" ? " (هفته فرد)" : "";
+  const lines: string[] = [
+    `☀️ <b>خلاصه روزانه — ${escapeTelegramHtml(formatJalaliDate(new Date(nowMs), true))}</b>${parityLabel}`,
+  ];
+
+  if (todayClasses.length > 0) {
+    lines.push("", "<b>کلاس‌های امروز:</b>", ...todayClasses.map(formatSlotLine));
+  }
+
+  if (todayMeal) {
+    lines.push(
+      "",
+      `🍽️ <b>ناهار رزروشده (${escapeTelegramHtml(todayMeal.selfName)}):</b> ${escapeTelegramHtml(todayMeal.foodName)}`,
+    );
+  }
+
+  if (urgentDeadlines.length > 0) {
+    lines.push("", "<b>مهلت‌های ۲۴ ساعت آینده (VU):</b>");
+    for (const item of urgentDeadlines) {
+      const rem = item.dueAt !== null ? formatRemainingTimeFa(item.dueAt - nowMs) : "";
+      lines.push(
+        `• <b>${escapeTelegramHtml(item.title)}</b> (${escapeTelegramHtml(item.courseTitle)}) — ${escapeTelegramHtml(rem)}`,
+      );
+    }
+  }
+
+  return {
+    dedupKey: `brief:morning:${tehran.jalaliDateStr}`,
+    category: "morning_brief",
+    text: lines.join("\n"),
+    parseMode: "HTML",
+    createdAt: nowMs,
+  };
+}
+
+function buildWeeklyScheduleAlert(
+  slots: ScheduleSlot[],
+  nextParity: Parity,
+  nextWeekStartJalali: string,
+  nowMs: number,
+): PendingAlert {
+  const parityTitle = nextParity === "even" ? "هفته زوج" : "هفته فرد";
+  const filtered = filterScheduleForParity(slots, nextParity);
+  const lines: string[] = [
+    `📅 <b>برنامه کلاسی هفته آینده — ${parityTitle}</b>`,
+    `شروع هفته: <code>${escapeTelegramHtml(nextWeekStartJalali)}</code>`,
+  ];
+
+  if (filtered.length === 0) {
+    lines.push("", "کلاسی برای هفته آینده ثبت نشده است.");
+  } else {
+    let currentDay = -1;
+    for (const slot of filtered) {
+      if (slot.dayOfWeek !== currentDay) {
+        currentDay = slot.dayOfWeek;
+        const dayName = PERSIAN_WEEKDAYS[currentDay] ?? `روز ${currentDay}`;
+        lines.push("", `<b>${dayName}:</b>`);
+      }
+      lines.push(formatSlotLine(slot));
+    }
+  }
+
+  return {
+    dedupKey: `pooya:schedule:weekly:${nextWeekStartJalali}`,
+    category: "pooya_schedule",
+    text: lines.join("\n"),
+    parseMode: "HTML",
+    createdAt: nowMs,
+  };
+}
+
+/**
+ * Evaluates all due local D1 reminders without making any outbound UM HTTP requests,
+ * filtering out alerts whose `dedupKey` is already recorded in `sent_alerts`.
+ */
+export async function collectDueReminders(
+  repo: BotRepository,
+  snapshots: SnapshotRepository,
+  nowMs: number,
+): Promise<PendingAlert[]> {
+  const settings = await repo.getSettings();
+  const tehran = getTehranParts(new Date(nowMs));
+  const nextWeek = getNextWeekJalaliRange(nowMs);
+  const candidates: PendingAlert[] = [];
+
+  const upcomingDeadlines = settings.enabledModules.vu
+    ? await snapshots.listUpcomingVuDeadlines(nowMs)
+    : [];
+
+  // 1. VU multi-stage deadline reminders
+  if (settings.enabledModules.vu) {
+    candidates.push(
+      ...buildVuDeadlineAlerts(upcomingDeadlines, settings.deadlineStagesHours, nowMs),
+    );
+  }
+
+  const inMorningWindow = isWithinTimeWindow(tehran, settings.morningBriefTime, 20);
+  const inPreLunchWindow = isWithinTimeWindow(tehran, settings.preLunchRemindTime, 20);
+  const inTueFoodWindow =
+    tehran.dayOfWeek === 3 && isWithinTimeWindow(tehran, settings.tuesdayFoodRemindTime, 30);
+  const inWedFoodWindow =
+    tehran.dayOfWeek === 4 && isWithinTimeWindow(tehran, settings.wednesdayFoodRemindTime, 30);
+  const inWeeklyScheduleWindow =
+    tehran.dayOfWeek === settings.weeklyScheduleDay &&
+    isWithinTimeWindow(tehran, settings.weeklyScheduleTime, 30);
+
+  const needsTermOrSchedule = inMorningWindow || inWeeklyScheduleWindow;
+  const termState = needsTermOrSchedule ? await snapshots.getPooyaTermState() : null;
+  const scheduleSlots =
+    needsTermOrSchedule && settings.enabledModules.pooyaSchedule
+      ? await snapshots.listPooyaSchedule()
+      : [];
+
+  const todayReservation =
+    (inMorningWindow || inPreLunchWindow) && settings.enabledModules.pooyaFood
+      ? await snapshots.getFoodReservationByDate(tehran.jalaliDateStr)
+      : null;
+  const activeTodayMeal = isActiveReservation(todayReservation) ? todayReservation : null;
+
+  // 2. Daily Morning Briefing
+  if (inMorningWindow) {
+    const parity = resolveCurrentParity(settings, termState, nowMs);
+    const todayClasses = settings.enabledModules.pooyaSchedule
+      ? parity !== null
+        ? filterScheduleForDay(scheduleSlots, tehran.dayOfWeek, parity)
+        : scheduleSlots.filter(
+            (slot) => slot.dayOfWeek === tehran.dayOfWeek && slot.weekType === "all",
+          )
+      : [];
+    const urgentDeadlines = upcomingDeadlines.filter(
+      (d) =>
+        d.dueAt !== null &&
+        d.dueAt > nowMs &&
+        d.dueAt <= nowMs + 24 * HOUR_MS &&
+        d.submissionStatus !== "submitted",
+    );
+
+    const brief = buildMorningBriefingAlert({
+      tehran,
+      nowMs,
+      todayClasses,
+      parity,
+      todayMeal: activeTodayMeal,
+      urgentDeadlines,
+    });
+    if (brief) {
+      candidates.push(brief);
+    }
+  }
+
+  // 3. Daily Pre-Lunch Reserved Food Reminder
+  if (inPreLunchWindow && settings.foodAutoRemind && settings.enabledModules.pooyaFood && activeTodayMeal) {
+    candidates.push({
+      dedupKey: `pooya:food:prelunch:${tehran.jalaliDateStr}`,
+      category: "pooya_food",
+      text: [
+        "🍽️ <b>یادآوری ناهار امروز</b>",
+        `غذا: <b>${escapeTelegramHtml(activeTodayMeal.foodName)}</b>`,
+        `سلف: ${escapeTelegramHtml(activeTodayMeal.selfName)}`,
+        `تاریخ: <code>${escapeTelegramHtml(activeTodayMeal.jalaliDate)}</code>`,
+      ].join("\n"),
+      parseMode: "HTML",
+      createdAt: nowMs,
+    });
+  }
+
+  // 4 & 5. Tuesday backup food-open & Wednesday unreserved-days reminders
+  if ((inTueFoodWindow || inWedFoodWindow) && settings.foodAutoRemind && settings.enabledModules.pooyaFood) {
+    const menu = await snapshots.listFoodMenu(nextWeek.startJalali);
+    if (inTueFoodWindow) {
+      const nextWeekMenu = detectNextWeekMenuOpened(
+        menu,
+        nextWeek.startJalali,
+        nextWeek.endJalali,
+      );
+      candidates.push(buildTuesdayFoodOpenAlert(nextWeekMenu, nextWeek.startJalali, nowMs));
+    }
+    if (inWedFoodWindow) {
+      const reservations = await snapshots.listFoodReservations(nextWeek.startJalali);
+      const unreserved = findUnreservedNextWeekDays(
+        menu,
+        reservations,
+        nextWeek.startJalali,
+        nextWeek.endJalali,
+      );
+      if (unreserved.length > 0) {
+        candidates.push({
+          dedupKey: `pooya:food:wed_unreserved:${nextWeek.startJalali}`,
+          category: "pooya_food",
+          text: [
+            "⚠️ <b>یادآوری روزهای رزرو نشده هفته آینده (سلف یاس)</b>",
+            `برای روزهای زیر در هفته منتهی به <code>${escapeTelegramHtml(nextWeek.endJalali)}</code> هنوز رزروی ثبت نشده است:`,
+            ...formatFoodMenuDaysLines(unreserved),
+          ].join("\n"),
+          parseMode: "HTML",
+          createdAt: nowMs,
+        });
+      }
+    }
+  }
+
+  // 6. Thursday Evening Next-Week Flipped-Parity Schedule
+  if (inWeeklyScheduleWindow && settings.enabledModules.pooyaSchedule && scheduleSlots.length > 0) {
+    const currentParity = resolveCurrentParity(settings, termState, nowMs);
+    if (currentParity !== null) {
+      const nextParity = flipParity(currentParity);
+      candidates.push(
+        buildWeeklyScheduleAlert(scheduleSlots, nextParity, nextWeek.startJalali, nowMs),
+      );
+    }
+  }
+
+  const due: PendingAlert[] = [];
+  const seenKeys = new Set<string>();
+  for (const alert of candidates) {
+    if (seenKeys.has(alert.dedupKey)) continue;
+    seenKeys.add(alert.dedupKey);
+    if (!(await repo.hasAlertDedup(alert.dedupKey))) {
+      due.push(alert);
+    }
+  }
+
+  return due;
+}
+
+/**
+ * Dispatches pending alerts sequentially, claiming deduplication keys ONLY after
+ * `sendFn` succeeds so transient Telegram failures retry on subsequent ticks.
+ */
+export async function dispatchPendingAlerts(
+  repo: BotRepository,
+  alerts: PendingAlert[],
+  sendFn: (alert: PendingAlert) => Promise<void>,
+  nowMs: number = Date.now(),
+): Promise<{ sent: number; skipped: number; failed: number }> {
+  let sent = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  for (const alert of alerts) {
+    if (await repo.hasAlertDedup(alert.dedupKey)) {
+      skipped += 1;
+      continue;
+    }
+
+    try {
+      await sendFn(alert);
+      await repo.claimAlertDedup(alert.dedupKey, alert.category, nowMs);
+      sent += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return { sent, skipped, failed };
+}
