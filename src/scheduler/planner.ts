@@ -63,6 +63,21 @@ function hasElapsed(lastRunAt: number | null | undefined, intervalMs: number, no
   return nowMs - lastRunAt >= intervalMs;
 }
 
+// A queued VU read can outlive a transport change. Keep the normal batch
+// limits and let the next result consume the queue marker.
+function isVuReadDue(
+  job: PortalJob | undefined,
+  intervalMs: number,
+  nowMs: number,
+  lastCheckedAt?: number | null,
+): boolean {
+  if (job && (job.lastStatus === "queued" || job.lastStatus === "queued_manual")) {
+    return job.nextRunAt <= nowMs;
+  }
+  const lastAttemptAt = Math.max(lastCheckedAt ?? 0, job?.lastRunAt ?? 0);
+  return lastAttemptAt === 0 || nowMs - lastAttemptAt >= intervalMs;
+}
+
 function hasAnyPooyaModuleEnabled(settings: BotSettings): boolean {
   const m = settings.enabledModules;
   return m.pooyaFood || m.pooyaSchedule || m.pooyaGrades || m.pooyaAttendance;
@@ -309,8 +324,8 @@ export async function planDuePortalJobs(
     const coursesSyncJob = jobsByKey.get("vu:courses_sync");
 
     if (
-      hasElapsed(
-        coursesSyncJob?.lastRunAt,
+      isVuReadDue(
+        coursesSyncJob,
         allVuCourses.length === 0 ? vuIntervalMs : VU_COURSES_SYNC_INTERVAL_MS,
         nowMs,
       )
@@ -324,7 +339,7 @@ export async function planDuePortalJobs(
     }
 
     const actionEventsJob = jobsByKey.get("vu:action_events");
-    if (hasElapsed(actionEventsJob?.lastRunAt, vuIntervalMs, nowMs)) {
+    if (isVuReadDue(actionEventsJob, vuIntervalMs, nowMs)) {
       planned.push({
         jobKey: "vu:action_events",
         module: "vu_action_events",
@@ -337,17 +352,7 @@ export async function planDuePortalJobs(
       .filter((course) => {
         if (course.isMuted) return false;
         const job = jobsByKey.get(`vu:course:${course.courseId}`);
-        // A manual request can outlive a transport change. Keep the normal
-        // batch limit and let the next result consume the queue marker.
-        if (job?.module === "vu_course" && job.targetId === course.courseId &&
-            (job.lastStatus === "queued" || job.lastStatus === "queued_manual")) {
-          return job.nextRunAt <= nowMs;
-        }
-        const lastAttemptAt = Math.max(
-          course.lastCheckedAt ?? 0,
-          job?.lastRunAt ?? 0,
-        );
-        return lastAttemptAt === 0 || nowMs - lastAttemptAt >= vuIntervalMs;
+        return isVuReadDue(job, vuIntervalMs, nowMs, course.lastCheckedAt);
       })
       .sort(
         (a, b) =>
