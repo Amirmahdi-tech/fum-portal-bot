@@ -12,6 +12,7 @@ import { PortalHttpClient, type PortalResponse } from "../src/portal/http";
 import { DEFAULT_POOYA_ATTENDANCE_URL, parsePooyaAttendance } from "../src/portal/pooya/attendance";
 import {
   DEFAULT_POOYA_FOOD_MENU_URL,
+  diningExpiry,
   DEFAULT_POOYA_FOOD_RESERVE_URL,
   parsePooyaFoodMenu,
   parsePooyaFoodReservations,
@@ -112,6 +113,7 @@ interface PooyaBundleData {
   schedule?: PooyaScheduleSnapshot | ScheduleSlot[];
   grades?: PooyaGradeItem[];
   food?: {
+    expiredOn?: string;
     menu?: FoodMenuDay[];
     reservations?: FoodReservationDay[];
   };
@@ -427,13 +429,17 @@ export async function runRelayCycle(
 
   const fetchFoodData = async (
     ts: number,
-  ): Promise<{ menu: FoodMenuDay[]; reservations: FoodReservationDay[] }> => {
+  ): Promise<NonNullable<PooyaBundleData["food"]>> => {
     const menuUrl = customUrls.pooyaFoodMenuUrl ?? DEFAULT_POOYA_FOOD_MENU_URL;
     const reserveUrl = customUrls.pooyaFoodReserveUrl ?? DEFAULT_POOYA_FOOD_RESERVE_URL;
     const menuRes = await http.get(menuUrl, POOYA_MAIN_FRAME_URL);
     assertAuthenticatedPooyaResponse(menuRes, "fetching Pooya food menu");
+    const menuExpiry = diningExpiry(menuRes.text);
+    if (menuExpiry) return { expiredOn: menuExpiry };
     const reserveRes = await http.get(reserveUrl, menuUrl);
     assertAuthenticatedPooyaResponse(reserveRes, "fetching Pooya food reservations");
+    const reserveExpiry = diningExpiry(reserveRes.text);
+    if (reserveExpiry) return { expiredOn: reserveExpiry };
     return {
       menu: parsePooyaFoodMenu(menuRes.text, ts),
       reservations: parsePooyaFoodReservations(reserveRes.text, ts),

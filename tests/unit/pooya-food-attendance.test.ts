@@ -41,10 +41,10 @@ function expectParseMismatch(fn: () => unknown): void {
 describe("Pooya dining (Yas Self lunch) helpers and parsers", () => {
   it("exposes expected default URLs and target constants", () => {
     expect(DEFAULT_POOYA_FOOD_MENU_URL).toBe(
-      "https://pooya.um.ac.ir/nutrition/ShowFoodProgram.php",
+      "https://pooya.um.ac.ir/nutrition/reserve/MealProgramPage.php",
     );
     expect(DEFAULT_POOYA_FOOD_RESERVE_URL).toBe(
-      "https://pooya.um.ac.ir/nutrition/ShowStudentReserves.php",
+      "https://pooya.um.ac.ir/nutrition/report/ViewReserves.php",
     );
     expect(TARGET_SELF_NAME).toBe("سلف یاس");
     expect(TARGET_MEAL_TYPE).toBe("ناهار");
@@ -357,7 +357,7 @@ describe("Pooya dining (Yas Self lunch) helpers and parsers", () => {
 describe("Pooya attendance parser & diff engine", () => {
   it("exposes expected default attendance URL", () => {
     expect(DEFAULT_POOYA_ATTENDANCE_URL).toBe(
-      "https://pooya.um.ac.ir/educ/stu_portal/Attendance.php",
+      "https://pooya.um.ac.ir/educ/stu_portal/AbsReport.php",
     );
   });
 

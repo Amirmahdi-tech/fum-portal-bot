@@ -3,15 +3,23 @@ import type { FoodMenuDay, FoodMenuItem, FoodReservationDay } from "../../types/
 import { PortalError } from "../errors";
 import {
   extractHtmlTables,
+  extractVisibleText,
   looksLikeMaintenanceOrErrorPage,
   type ParsedRow,
   type ParsedTable,
 } from "../html-sax";
 
 export const DEFAULT_POOYA_FOOD_MENU_URL =
-  "https://pooya.um.ac.ir/nutrition/ShowFoodProgram.php";
+  "https://pooya.um.ac.ir/nutrition/reserve/MealProgramPage.php";
 export const DEFAULT_POOYA_FOOD_RESERVE_URL =
-  "https://pooya.um.ac.ir/nutrition/ShowStudentReserves.php";
+  "https://pooya.um.ac.ir/nutrition/report/ViewReserves.php";
+
+export function diningExpiry(html: string): string | null {
+  if (!html.includes("اعتبار")) return null;
+  const text = normalizeFa(toEnglishDigits(extractVisibleText(html)));
+  const match = text.match(/تاریخ\s*اعتبار\s*شما\s*تا\s*(1[34]\d{2}[-/]\d{1,2}[-/]\d{1,2})\s*بوده\s*است/);
+  return match ? normalizeJalaliDateKey(match[1]!) : null;
+}
 export const TARGET_SELF_NAME = "سلف یاس";
 export const TARGET_MEAL_TYPE = "ناهار";
 

@@ -94,7 +94,7 @@ export async function handleStudentCommand(
               (slot) => slot.dayOfWeek === tehran.dayOfWeek && slot.weekType === "all",
             );
       const todayLunch =
-        todayRes && !CANCELLED_FOOD_RE.test(todayRes.status) ? todayRes : null;
+        !settings.foodExpiredOn && todayRes && !CANCELLED_FOOD_RE.test(todayRes.status) ? todayRes : null;
       const urgentDeadlines = upcoming.filter(
         (item) =>
           item.dueAt !== null &&
@@ -140,6 +140,13 @@ export async function handleStudentCommand(
 
     case "/food":
     case "cmd:food": {
+      const { foodExpiredOn } = await repo.getSettings();
+      if (foodExpiredOn) {
+        await deliverReply(tg, chatId,
+          `⚠️ طبق پیام پویا، اعتبار تغذیه شما در ${foodExpiredOn} پایان یافته است. پس از تمدید اعتبار در دانشگاه، تغذیه را دوباره همگام کنید.`,
+          BACK_TO_MENU_MARKUP, editMessageId);
+        return true;
+      }
       const nextWeek = getNextWeekJalaliRange(nowMs);
       const [menu, reservations] = await Promise.all([
         snapshots.listFoodMenu(),

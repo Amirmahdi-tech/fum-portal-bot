@@ -60,6 +60,7 @@ export const DEFAULT_BOT_SETTINGS: BotSettings = Object.freeze({
   gradesInitialized: false,
   attendanceInitialized: false,
   foodInitialized: false,
+  foodExpiredOn: null,
   scheduleInitialized: false,
 });
 
@@ -193,6 +194,7 @@ const SETTING_PARSERS: { [K in keyof BotSettings]: SettingParser<K> } = {
   gradesInitialized: (v) => (isBoolean(v) ? v : undefined),
   attendanceInitialized: (v) => (isBoolean(v) ? v : undefined),
   foodInitialized: (v) => (isBoolean(v) ? v : undefined),
+  foodExpiredOn: (v) => (isNullableString(v) ? v : undefined),
   scheduleInitialized: (v) => (isBoolean(v) ? v : undefined),
 };
 

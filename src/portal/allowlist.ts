@@ -313,6 +313,8 @@ export function assertReadOnlyAllowed(
     isReadOnlyMethod &&
     host === "pooya.um.ac.ir" &&
     (pathname === "/nutrition/ShowStudentReserves.php" ||
+      (parsed.search === "" && (pathname === "/nutrition/reserve/MealProgramPage.php" ||
+        pathname === "/nutrition/report/ViewReserves.php")) ||
       matchingExtraRules.some(
         (rule) => rule.exactPath === true && rule.allowReadOnlyReservePath === true,
       ));

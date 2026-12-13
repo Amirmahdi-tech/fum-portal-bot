@@ -10,7 +10,7 @@ import {
 import { expandTableDataRows, normalizeJalaliDateKey } from "./food";
 
 export const DEFAULT_POOYA_ATTENDANCE_URL =
-  "https://pooya.um.ac.ir/educ/stu_portal/Attendance.php";
+  "https://pooya.um.ac.ir/educ/stu_portal/AbsReport.php";
 
 export interface AttendanceAbsenceAlert {
   courseCode: string;

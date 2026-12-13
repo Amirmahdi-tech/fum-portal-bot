@@ -64,6 +64,7 @@ export interface BotSettings {
   gradesInitialized: boolean;
   attendanceInitialized: boolean;
   foodInitialized: boolean;
+  foodExpiredOn: string | null;
   scheduleInitialized: boolean;
 }
 

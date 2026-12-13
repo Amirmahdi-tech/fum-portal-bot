@@ -305,13 +305,13 @@ function createMockUniversityWorld(overrides?: Partial<MockWorldState>): {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
-      if (pathname.includes("ShowFoodProgram.php")) {
+      if (pathname.includes("MealProgramPage.php")) {
         return new Response(state.pooyaFoodMenu, {
           status: 200,
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
-      if (pathname.includes("ShowStudentReserves.php")) {
+      if (pathname.includes("ViewReserves.php")) {
         return new Response(state.pooyaFoodReserve, {
           status: 200,
           headers: { "content-type": "text/html; charset=utf-8" },
@@ -323,7 +323,7 @@ function createMockUniversityWorld(overrides?: Partial<MockWorldState>): {
           headers: { "content-type": "text/html; charset=utf-8" },
         });
       }
-      if (pathname.includes("Attendance.php")) {
+      if (pathname.includes("AbsReport.php")) {
         return new Response(state.pooyaAttendance, {
           status: 200,
           headers: { "content-type": "text/html; charset=utf-8" },
@@ -490,6 +490,27 @@ describe("End-to-End Lifecycle Verification Suite (Miniflare D1)", () => {
     };
   });
 
+  it("keeps grades available and explains expired dining access without wiping reservations", async () => {
+    const world = createMockUniversityWorld();
+    const menu = world.state.pooyaFoodMenu;
+    world.state.pooyaFoodMenu = "<p>تاریخ اعتبار شما تا ۱۴۰۵-۰۹-۲۰ بوده است</p>";
+    await runFullBaselineSync(mockEnv, world.fetchImpl);
+    expect((await snapshots.listPooyaGrades()).length).toBeGreaterThan(0);
+    expect((await repo.getSettings()).circuitState).toBe("CLOSED");
+    expect((await repo.getSettings()).foodInitialized).toBe(false);
+    const nowMs = tehranMs(2026, 12, 13, 7, 35);
+    await dispatchTelegramWebhook(mockEnv, world.fetchImpl, makeMessageUpdate("/food"), nowMs);
+    expect(world.sentMessages.at(-1)?.text).toContain("1405/09/20");
+    world.state.pooyaFoodMenu = menu;
+    await runScheduledTick(mockEnv, { nowMs, fetchImpl: world.fetchImpl, delayMs: 0 });
+    expect((await repo.getSettings()).foodExpiredOn).toBeNull();
+    const prior = await snapshots.listFoodReservations();
+    expect(prior.length).toBeGreaterThan(0);
+    world.state.pooyaFoodMenu = "تاریخ اعتبار شما تا ۱۴۰۵-۰۹-۲۰ بوده است";
+    await runScheduledTick(mockEnv, { nowMs: nowMs + 86_400_000, fetchImpl: world.fetchImpl, delayMs: 0 });
+    expect(await snapshots.listFoodReservations()).toEqual(prior);
+  });
+
   it("Scenario 1: Initial Baseline Sync populates all D1 snapshots with ZERO spam alerts and answers Telegram commands", async () => {
     const world = createMockUniversityWorld();
 
@@ -600,7 +621,7 @@ describe("End-to-End Lifecycle Verification Suite (Miniflare D1)", () => {
     world.portalCalls.length = 0;
     const tue1500 = tehranMs(2026, 12, 15, 15, 0);
     await runScheduledTick(mockEnv, { nowMs: tue1500, fetchImpl: world.fetchImpl, delayMs: 0 });
-    expect(world.portalCalls.some((c) => c.url.includes("ShowFoodProgram.php"))).toBe(false);
+    expect(world.portalCalls.some((c) => c.url.includes("MealProgramPage.php"))).toBe(false);
     expect(world.sentMessages).toHaveLength(1);
 
     // Tuesday 16:05 Tehran: backup reminder is deduplicated by pooya:food:tue_open:1405/09/28

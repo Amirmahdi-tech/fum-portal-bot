@@ -11,6 +11,7 @@ import { PortalHttpClient, type PortalResponse } from "../portal/http";
 import { DEFAULT_POOYA_ATTENDANCE_URL, diffPooyaAttendance, parsePooyaAttendance } from "../portal/pooya/attendance";
 import {
   DEFAULT_POOYA_FOOD_MENU_URL,
+  diningExpiry,
   DEFAULT_POOYA_FOOD_RESERVE_URL,
   detectNextWeekMenuOpened,
   parsePooyaFoodMenu,
@@ -75,6 +76,7 @@ interface PooyaBundleData {
   schedule?: PooyaScheduleSnapshot | ScheduleSlot[];
   grades?: PooyaGradeItem[];
   food?: {
+    expiredOn?: string;
     menu?: FoodMenuDay[];
     reservations?: FoodReservationDay[];
   };
@@ -292,6 +294,13 @@ async function applyPooyaFoodSnapshot(
   nowMs: number,
 ): Promise<PendingAlert[]> {
   const payload = isRecord(data) ? data : {};
+  if (typeof payload.expiredOn === "string" && /^1[34]\d{2}\/\d{2}\/\d{2}$/.test(payload.expiredOn)) {
+    if ((await repo.getSettings()).foodExpiredOn !== payload.expiredOn) {
+      await repo.updateSettings({ foodExpiredOn: payload.expiredOn }, nowMs);
+      await repo.appendLog("warn", "pooya_food", "Dining access expired", undefined, nowMs);
+    }
+    return [];
+  }
   const menu = Array.isArray(payload.menu) ? (payload.menu as FoodMenuDay[]) : [];
   const hasReservationsField = Array.isArray(payload.reservations);
   const reservations = hasReservationsField
@@ -309,8 +318,8 @@ async function applyPooyaFoodSnapshot(
     await snapshots.replaceFoodReservationsFrom(todayJalali, reservations);
   }
 
-  if (!settings.foodInitialized) {
-    await repo.updateSettings({ foodInitialized: true }, nowMs);
+  if (!settings.foodInitialized || settings.foodExpiredOn) {
+    await repo.updateSettings({ foodInitialized: true, foodExpiredOn: null }, nowMs);
     return [];
   }
 
@@ -980,16 +989,17 @@ export async function executeDirectTick(params: {
       return vuSession;
     };
 
-    const fetchFoodData = async (): Promise<{
-      menu: FoodMenuDay[];
-      reservations: FoodReservationDay[];
-    }> => {
+    const fetchFoodData = async (): Promise<NonNullable<PooyaBundleData["food"]>> => {
       const menuUrl = settings.pooyaFoodMenuUrl ?? DEFAULT_POOYA_FOOD_MENU_URL;
       const reserveUrl = settings.pooyaFoodReserveUrl ?? DEFAULT_POOYA_FOOD_RESERVE_URL;
       const menuRes = await http.get(menuUrl, POOYA_MAIN_FRAME_URL);
       assertAuthenticatedPooyaResponse(menuRes, "fetching Pooya food menu");
+      const menuExpiry = diningExpiry(menuRes.text);
+      if (menuExpiry) return { expiredOn: menuExpiry };
       const reserveRes = await http.get(reserveUrl, menuUrl);
       assertAuthenticatedPooyaResponse(reserveRes, "fetching Pooya food reservations");
+      const reserveExpiry = diningExpiry(reserveRes.text);
+      if (reserveExpiry) return { expiredOn: reserveExpiry };
       return {
         menu: parsePooyaFoodMenu(menuRes.text, nowMs),
         reservations: parsePooyaFoodReservations(reserveRes.text, nowMs),

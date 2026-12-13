@@ -378,7 +378,7 @@ export async function collectDueReminders(
       : [];
 
   const todayReservation =
-    (inMorningWindow || inPreLunchWindow) && settings.enabledModules.pooyaFood
+    (inMorningWindow || inPreLunchWindow) && settings.enabledModules.pooyaFood && !settings.foodExpiredOn
       ? await snapshots.getFoodReservationByDate(tehran.jalaliDateStr)
       : null;
   const activeTodayMeal = isActiveReservation(todayReservation) ? todayReservation : null;
@@ -431,7 +431,7 @@ export async function collectDueReminders(
   }
 
   // 4 & 5. Tuesday backup food-open & Wednesday unreserved-days reminders
-  if ((inTueFoodWindow || inWedFoodWindow) && settings.foodAutoRemind && settings.enabledModules.pooyaFood) {
+  if ((inTueFoodWindow || inWedFoodWindow) && settings.foodAutoRemind && settings.enabledModules.pooyaFood && !settings.foodExpiredOn) {
     const menu = await snapshots.listFoodMenu(nextWeek.startJalali);
     if (inTueFoodWindow) {
       const nextWeekMenu = detectNextWeekMenuOpened(
