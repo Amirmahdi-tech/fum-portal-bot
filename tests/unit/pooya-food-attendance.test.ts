@@ -261,6 +261,75 @@ describe("Pooya dining (Yas Self lunch) helpers and parsers", () => {
     `;
     expect(parsePooyaFoodReservations(emptyReservationsTable, 1000)).toEqual([]);
   });
+
+  it("excludes empty, dash, and holiday status cells in HTML and explicit empty/null status in JSON", () => {
+    const html = `
+      <table>
+        <tr><th>تاریخ</th><th>وعده</th><th>سلف</th><th>غذا</th><th>وضعیت</th></tr>
+        <tr><td>۱۴۰۵/۱۰/۱</td><td>ناهار</td><td>سلف یاس</td><td>جوجه کباب</td><td>رزرو شده</td></tr>
+        <tr><td>۱۴۰۵/۱۰/۲</td><td>ناهار</td><td>سلف یاس</td><td>قیمه</td><td>-</td></tr>
+        <tr><td>۱۴۰۵/۱۰/۳</td><td>ناهار</td><td>سلف یاس</td><td>فسنجان</td><td></td></tr>
+        <tr><td>۱۴۰۵/۱۰/۴</td><td>ناهار</td><td>سلف یاس</td><td>کباب</td><td>تعطیل</td></tr>
+        <tr><td>۱۴۰۵/۱۰/۵</td><td>ناهار</td><td>سلف یاس</td><td>عدس‌پلو</td><td>ندارد</td></tr>
+      </table>
+    `;
+    const htmlReservations = parsePooyaFoodReservations(html, 5000);
+    expect(htmlReservations.map((r) => r.jalaliDate)).toEqual(["1405/10/01"]);
+
+    const menu = parsePooyaFoodMenu(loadFixture("pooya-food-menu.html"), 5000);
+    const unreserved = findUnreservedNextWeekDays(
+      menu,
+      htmlReservations,
+      "1405/10/01",
+      "1405/10/07",
+    );
+    expect(unreserved.map((d) => d.jalaliDate)).toEqual(["1405/10/03"]);
+
+    const json = JSON.stringify([
+      {
+        jalaliDate: "۱۴۰۵/۱۰/۱",
+        meal: "ناهار",
+        self: "سلف یاس",
+        food: "جوجه کباب",
+        status: "رزرو شده",
+      },
+      {
+        jalaliDate: "۱۴۰۵/۱۰/۲",
+        meal: "ناهار",
+        self: "سلف یاس",
+        food: "قیمه",
+        status: "",
+      },
+      {
+        jalaliDate: "۱۴۰۵/۱۰/۳",
+        meal: "ناهار",
+        self: "سلف یاس",
+        food: "فسنجان",
+        status: null,
+      },
+      {
+        jalaliDate: "۱۴۰۵/۱۰/۴",
+        meal: "ناهار",
+        self: "سلف یاس",
+        food: "زرشک‌پلو",
+        status: "-",
+      },
+      {
+        jalaliDate: "۱۴۰۵/۱۰/۵",
+        meal: "ناهار",
+        self: "سلف یاس",
+        food: "ماکارونی",
+        status: "تعطیل",
+      },
+    ]);
+    const jsonReservations = parsePooyaFoodReservations(json, 6000);
+    expect(jsonReservations.map((r) => r.jalaliDate)).toEqual(["1405/10/01"]);
+    expect(
+      findUnreservedNextWeekDays(menu, jsonReservations, "1405/10/01", "1405/10/07").map(
+        (d) => d.jalaliDate,
+      ),
+    ).toEqual(["1405/10/03"]);
+  });
 });
 
 describe("Pooya attendance parser & diff engine", () => {

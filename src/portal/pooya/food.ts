@@ -605,7 +605,12 @@ function parseFoodReservationsJson(raw: string, nowMs: number): FoodReservationD
     recognizedRowCount += 1;
     const mealRaw = pickRecordString(obj, mealKeys);
     const selfRaw = pickRecordString(obj, selfKeys);
-    const statusRaw = pickRecordString(obj, statusKeys) ?? "رزرو شده";
+    const hasExplicitStatus = statusKeys.some(
+      (key) => Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined,
+    );
+    const statusRaw = hasExplicitStatus
+      ? (pickRecordString(obj, statusKeys) ?? "")
+      : "رزرو شده";
 
     if (!isLunchMeal(mealRaw)) continue;
     if (!isYasSelf(selfRaw)) continue;
@@ -673,12 +678,14 @@ export function parsePooyaFoodReservations(
 
     const mealRaw = columns.meal !== undefined ? (row[columns.meal] ?? "") : foodName;
     const selfRaw = columns.self !== undefined ? (row[columns.self] ?? "") : "";
-    const statusRaw =
-      columns.status !== undefined ? optionalField(row[columns.status]) : "رزرو شده";
+    const hasStatusColumn = columns.status !== undefined;
+    const statusRaw = hasStatusColumn ? normalizeCellText(row[columns.status!]) : null;
 
     if (!isLunchMeal(mealRaw)) continue;
     if (!isYasSelf(selfRaw)) continue;
-    if (!isActiveReservationStatus(statusRaw, row.join(" "))) continue;
+    if (!isActiveReservationStatus(statusRaw, hasStatusColumn ? undefined : row.join(" "))) {
+      continue;
+    }
 
     results.push({
       jalaliDate,
