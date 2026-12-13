@@ -370,7 +370,7 @@ describe("VU client", () => {
         methodname: "core_calendar_get_action_events_by_timesort",
         args: {
           timesortfrom: nowSec - 30 * 86400,
-          limittonum: 50,
+          limitnum: 50,
           limittononsuspendedevents: true,
         },
       },

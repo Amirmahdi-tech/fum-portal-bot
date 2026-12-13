@@ -215,7 +215,7 @@ export async function fetchVuActionEvents(
       methodname,
       args: {
         timesortfrom: nowSec - 30 * 86400,
-        limittonum: 50,
+        limitnum: 50,
         limittononsuspendedevents: true,
       },
     },
