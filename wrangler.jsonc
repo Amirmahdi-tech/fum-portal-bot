@@ -22,7 +22,7 @@
     {
       "binding": "DB",
       "database_name": "fum-portal-bot-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "9c7f3f47-ae6a-4a9a-b8be-654e5a0a3d7a",
       "migrations_dir": "migrations"
     }
   ],
