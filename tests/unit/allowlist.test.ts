@@ -35,6 +35,10 @@ describe("assertReadOnlyAllowed", () => {
       "https://pooya.um.ac.ir/gateway/PuyaMainFrame2.php",
       "https://pooya.um.ac.ir/educ/educfac/ShowStSchedule.php",
       "https://pooya.um.ac.ir/educ/stu_portal/GradeItems.php",
+      "https://pooya.um.ac.ir/educ/stu_portal/Attendance.php",
+      "https://pooya.um.ac.ir/nutrition/ShowFoodProgram.php",
+      "https://pooya.um.ac.ir/nutrition/ShowStudentReserves.php",
+      "https://pooya.um.ac.ir/food/ShowMenu.php",
       "https://vu.um.ac.ir/",
       "https://vu.um.ac.ir/login/index.php",
       "https://vu.um.ac.ir/auth/oauth2/login.php?id=1",
@@ -76,7 +80,12 @@ describe("assertReadOnlyAllowed", () => {
       "https://pooya.um.ac.ir/gateway/saveProfile.php",
       "https://pooya.um.ac.ir/gateway/buyMeal.php",
       "https://pooya.um.ac.ir/gateway/payTuition.php",
-      "https://pooya.um.ac.ir/educ/stu_portal/UnknownPage.php",
+      "https://pooya.um.ac.ir/educ/UnknownPage.php",
+      "https://pooya.um.ac.ir/nutrition/ReserveFood.php",
+      "https://pooya.um.ac.ir/nutrition/ShowStudentReserve.php",
+      "https://pooya.um.ac.ir/nutrition/ShowStudentReserves.php?action=cancel",
+      "https://pooya.um.ac.ir/food/cancel_order.php",
+      "https://pooya.um.ac.ir/educ/stu_portal/submitExcuse.php",
       "https://vu.um.ac.ir/mod/assign/submission.php",
       "https://vu.um.ac.ir/lib/ajax/service.php",
     ];
@@ -95,6 +104,9 @@ describe("assertReadOnlyAllowed", () => {
     );
     expectForbiddenWrite(() =>
       assertReadOnlyAllowed("POST", "https://pooya.um.ac.ir/gateway/PuyaMainFrame2.php", "a=1"),
+    );
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed("POST", "https://pooya.um.ac.ir/nutrition/ShowStudentReserves.php", "a=1"),
     );
   });
 
@@ -212,6 +224,36 @@ describe("assertReadOnlyAllowed", () => {
     ];
     expectForbiddenWrite(() =>
       assertReadOnlyAllowed("POST", "https://pooya.um.ac.ir/educ/stu_portal/ReserveFood.php", "id=1", unsafeRules),
+    );
+  });
+
+  it("blocks percent-encoded mutating path segments on allowed prefixes", () => {
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed("GET", "https://pooya.um.ac.ir/gateway/%6cogout.php"),
+    );
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed("GET", "https://pooya.um.ac.ir/nutrition/%72eserve.php"),
+    );
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed("GET", "https://pooya.um.ac.ir/gateway/view.php?action=%64elete"),
+    );
+  });
+
+  it("blocks duplicate Moodle AJAX info query parameters when any value is not allowlisted", () => {
+    const validBody = JSON.stringify([
+      {
+        index: 0,
+        methodname: "core_course_get_enrolled_courses_by_timeline_classification",
+        args: { classification: "inprogress" },
+      },
+    ]);
+
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed(
+        "POST",
+        "https://vu.um.ac.ir/lib/ajax/service.php?sesskey=abc&info=core_course_get_enrolled_courses_by_timeline_classification&info=mod_assign_save_submission",
+        validBody,
+      ),
     );
   });
 });

@@ -28,6 +28,7 @@ const GET_EXACT_PATHS: Readonly<Record<string, readonly string[]>> = {
     "/",
     "/educ/educfac/ShowStSchedule.php",
     "/educ/stu_portal/GradeItems.php",
+    "/nutrition/ShowStudentReserves.php",
   ],
   "vu.um.ac.ir": [
     "/",
@@ -47,9 +48,32 @@ const GET_EXACT_PATHS: Readonly<Record<string, readonly string[]>> = {
 
 const GET_PREFIX_PATHS: Readonly<Record<string, readonly string[]>> = {
   "oauth.um.ac.ir": ["/openapi-oauth/"],
-  "pooya.um.ac.ir": ["/gateway/"],
+  "pooya.um.ac.ir": ["/gateway/", "/nutrition/", "/food/", "/educ/stu_portal/"],
   "vu.um.ac.ir": ["/login/", "/auth/oauth2/", "/my/"],
 };
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function hasMutatingKeyword(value: string): boolean {
+  let current = value;
+  for (let i = 0; i < 3; i++) {
+    if (MUTATING_PATH_REGEX.test(current)) {
+      return true;
+    }
+    const decoded = safeDecodeURIComponent(current);
+    if (decoded === current) {
+      break;
+    }
+    current = decoded;
+  }
+  return false;
+}
 
 function matchesExtraRule(
   host: string,
@@ -100,10 +124,10 @@ function isAllowedAutoPostPath(host: string, pathname: string): boolean {
 }
 
 function assertAllowedVuAjaxPost(parsed: URL, body?: string | null): void {
-  if (parsed.searchParams.has("info")) {
-    const rawInfo = parsed.searchParams.get("info") ?? "";
-    const infoMethods = rawInfo
-      .split(",")
+  const infoParams = parsed.searchParams.getAll("info");
+  if (infoParams.length > 0) {
+    const infoMethods = infoParams
+      .flatMap((raw) => raw.split(","))
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
     if (
@@ -203,8 +227,13 @@ export function assertReadOnlyAllowed(
 
   const host = parsed.hostname.toLowerCase();
   const pathname = parsed.pathname;
+  const isReadOnlyMethod = upperMethod === "GET" || upperMethod === "HEAD";
+  const isVerifiedReadOnlyReservesPage =
+    isReadOnlyMethod &&
+    host === "pooya.um.ac.ir" &&
+    pathname === "/nutrition/ShowStudentReserves.php";
 
-  if (MUTATING_PATH_REGEX.test(pathname)) {
+  if (!isVerifiedReadOnlyReservesPage && hasMutatingKeyword(pathname)) {
     throw new PortalError(
       "FORBIDDEN_WRITE",
       `Blocked mutating path pattern on ${host}${pathname}`,
@@ -212,13 +241,14 @@ export function assertReadOnlyAllowed(
     );
   }
 
-  const actionParam = parsed.searchParams.get("action");
-  if (actionParam && MUTATING_PATH_REGEX.test(actionParam)) {
-    throw new PortalError(
-      "FORBIDDEN_WRITE",
-      `Blocked mutating action query parameter on ${host}${pathname}`,
-      { url },
-    );
+  for (const actionParam of parsed.searchParams.getAll("action")) {
+    if (hasMutatingKeyword(actionParam)) {
+      throw new PortalError(
+        "FORBIDDEN_WRITE",
+        `Blocked mutating action query parameter on ${host}${pathname}`,
+        { url },
+      );
+    }
   }
 
   const hasMatchingExtraRule = matchesExtraRule(host, upperMethod, pathname, extraRules);
