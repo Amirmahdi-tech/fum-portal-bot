@@ -1,3 +1,7 @@
+@font-face{font-family:Bakh;src:local("YekanBakh-Regular"),local("Yekan Bakh");font-weight:400 500;font-display:swap}
+@font-face{font-family:Bakh;src:local("YekanBakh-SemiBold");font-weight:600;font-display:swap}
+@font-face{font-family:Bakh;src:local("YekanBakh-Bold");font-weight:700;font-display:swap}
+@font-face{font-family:Bakh;src:local("YekanBakh-ExtraBold");font-weight:800 900;font-display:swap}
 @font-face {
   font-family: Vazirmatn;
   src: url(vazirmatn.woff2) format("woff2");

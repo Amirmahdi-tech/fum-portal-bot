@@ -62,7 +62,7 @@ export function formatRemainingTimeFa(remainingMs: number): string {
   return minutes > 0 ? `${totalHours} ساعت و ${minutes} دقیقه` : `${totalHours} ساعت`;
 }
 
-function formatSubmissionStatusFa(status: SubmissionStatus): string {
+export function formatSubmissionStatusFa(status: SubmissionStatus): string {
   switch (status) {
     case "submitted":
       return "تحویل شده";

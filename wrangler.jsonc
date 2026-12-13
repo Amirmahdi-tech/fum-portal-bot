@@ -3,6 +3,7 @@
   "name": "fum-portal-bot",
   "main": "src/index.ts",
   "assets": { "directory": "./public" },
+  "build": { "command": "npm run build:student", "watch_dir": "miniapp" },
   "compatibility_date": "2026-12-08",
   "compatibility_flags": ["nodejs_compat"],
   "observability": {

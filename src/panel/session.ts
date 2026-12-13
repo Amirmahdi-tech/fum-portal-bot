@@ -45,7 +45,9 @@ export async function openPanel(env: Env, raw: unknown, now: number) {
   const result = await env.DB.prepare("INSERT OR IGNORE INTO panel_sessions VALUES(?, ?, ?, ?)")
     .bind(hash, await digest(token), String(user.id), now + TTL)
     .run();
-  return result.meta.changes === 1 ? token : null;
+  return result.meta.changes === 1
+    ? { token, firstName: typeof user.first_name === "string" ? user.first_name.slice(0, 30) : "" }
+    : null;
 }
 
 export async function panelOwner(request: Request, env: Env, now: number) {

@@ -1307,6 +1307,7 @@ export async function handleTelegramUpdate(
         nowMs,
         messageId,
         cb.from.first_name,
+        opts?.panelUrl,
       );
       await tg.answerCallbackQuery(cb.id, handled ? undefined : "دستور نامعتبر است");
       return;
@@ -1367,6 +1368,7 @@ export async function handleTelegramUpdate(
       nowMs,
       undefined,
       msg.from?.first_name,
+      opts?.panelUrl,
     );
     if (handledStudent) {
       return;

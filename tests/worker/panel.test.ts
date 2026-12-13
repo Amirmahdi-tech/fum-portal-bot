@@ -5,6 +5,7 @@ import { beforeAll, beforeEach, describe, it, expect } from "vitest";
 import { applyTestMigrations } from "./helpers/db";
 import { handleFetchRequest } from "../../src";
 import { BotRepository } from "../../src/db/repository";
+import { SnapshotRepository } from "../../src/db/snapshots";
 import { cleanupPanel, directCredentials, readAccount, pendingChange } from "../../src/panel/account";
 import { digest } from "../../src/panel/shared";
 import { signRelayPayload } from "../../src/lib/crypto";
@@ -115,6 +116,7 @@ describe("personal panel", () => {
     ).run();
   });
   it("rejects other users, forged, stale, cross-origin and replayed launches, and expired access", async () => {
+    expect((await post("admin/student", {})).status).toBe(401);
     expect((await post("admin/status", {})).status).toBe(401);
     for (const initData of [
       signedData(999),
@@ -127,13 +129,119 @@ describe("personal panel", () => {
     const initData = signedData();
     expect((await post("admin/session", { initData }, "https://example.invalid")).status).toBe(403);
     const result = await post("admin/session", { initData });
+    expect(result.body.firstName).toBe("Test");
     token = String(result.body.token);
     expect((await post("admin/session", { initData })).status).toBe(401);
     const response = await post("admin/status", {});
     expect(response.status).toBe(200);
     expect(JSON.stringify(response)).not.toContain("existing");
     now += 600001;
+    expect((await post("admin/student", {})).status).toBe(401);
     expect((await post("admin/logs", {})).status).toBe(401);
+  });
+  it("serves only owner-facing snapshots, respecting Tehran parity, canceled meals and active modules", async () => {
+    now = Date.UTC(2026, 11, 14, 5, 55);
+    await enter();
+    const store = new SnapshotRepository(env.DB);
+    const slot = {
+      id: "n",
+      pooyaKey: "sensitive-key",
+      courseName: "شبکه",
+      dayOfWeek: 2,
+      startTime: "10:00",
+      endTime: "12:00",
+      room: "204",
+      teacher: null,
+      locationFull: null,
+    };
+    await store.replacePooyaSchedule([
+      { ...slot, weekType: "even" },
+      { ...slot, id: "a", courseName: "ریاضی", weekType: "all" },
+    ]);
+    const meal = { selfName: "یاس", mealType: "ناهار", foodName: "آش", updatedAt: now };
+    await store.upsertFoodReservations([
+      { ...meal, jalaliDate: "1405/09/23", status: "لغو" },
+      { ...meal, jalaliDate: "1405/09/24", status: "رزرو" },
+    ]);
+    await store.upsertVuCourse({
+      courseId: "1",
+      title: "شبکه",
+      url: "https://vu.um.ac.ir/",
+      isMuted: false,
+      initialized: true,
+      lastCheckedAt: now,
+    });
+    await store.upsertVuItems(
+      ["https://vu.um.ac.ir/mod/assign/view.php?id=4&other=private", "https://example.org/"].map(
+        (url, i) => ({
+          courseId: "1",
+          cmid: String(i + 1),
+          url,
+          title: "تمرین",
+          moduleType: "assign",
+          opensAt: null,
+          dueAt: now + 60000 + i,
+          submissionStatus: "draft" as const,
+          firstSeenAt: now,
+          updatedAt: now,
+          contentHash: "sensitive-key",
+        }),
+      ),
+    );
+    await store.upsertPooyaGrades([
+      {
+        itemKey: "g",
+        courseName: "شبکه",
+        instructor: null,
+        title: "تمرین",
+        category: null,
+        maxGrade: "20",
+        gradeValue: "18",
+        rowHash: "sensitive-key",
+        updatedAt: now,
+      },
+    ]);
+    await store.upsertPooyaAttendance([
+      {
+        courseName: "شبکه",
+        courseCode: "a",
+        totalSessions: 12,
+        absencesCount: 2,
+        details: [],
+        rowHash: "sensitive-key",
+        updatedAt: now,
+      },
+    ]);
+    const result = await post("admin/student", {});
+    expect(result.status).toBe(200);
+    type View = Awaited<ReturnType<typeof import("../../src/panel/student").studentView>>;
+    const data = result.body as View;
+    expect(data.today).toBe(2);
+    expect(data.minute).toBe(565);
+    expect(data.days[2]?.slots.map((s) => s.name)).toEqual(["ریاضی"]);
+    expect(data.notes.week).toContain("ثابت");
+    expect(data.days[2]?.meal).toBeNull();
+    expect(data.days[3]?.meal?.reserved).toBe("آش");
+    expect(data.tasks[0]?.url).toBe("https://vu.um.ac.ir/mod/assign/view.php?id=4");
+    expect(data.tasks[1]?.url).toBeNull();
+    expect(data.grades[0]?.grades).toEqual([["تمرین", "۱۸ از ۲۰"]]);
+    expect(data.attendance[0]?.count).toBe(2);
+    expect(JSON.stringify(data)).not.toMatch(/sensitive-key|previous|existing|private|example\.org/);
+    const { enabledModules } = await repo.getSettings();
+    await repo.updateSettings(
+      {
+        parityOverride: "even",
+        enabledModules: { ...enabledModules, vu: false },
+        foodExpiredOn: "1405/09/23",
+      },
+      now,
+    );
+    const changed = (await post("admin/student", {})).body as View;
+    expect(changed.days[2]?.slots).toHaveLength(2);
+    expect(changed.days[9]?.slots).toHaveLength(1);
+    expect(changed.tasks).toHaveLength(0);
+    expect(changed.days[3]?.meal).toBeNull();
+    expect(posts).toBe(0);
   });
   it("protects the old credentials after one rejected submission and throttles immediate retries", async () => {
     await enter();

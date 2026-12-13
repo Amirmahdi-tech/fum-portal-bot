@@ -136,7 +136,7 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
 
   it("1. /start sends main welcome menu with inline buttons", async () => {
     const { tg, calls } = createMockTelegramClient();
-    await handleTelegramUpdate(makeMessageUpdate("/start"), mockEnv, repo, snapshots, tg);
+    await handleTelegramUpdate(makeMessageUpdate("/start"), mockEnv, repo, snapshots, tg, {panelUrl:"https://bot.example/admin/"});
 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.method).toBe("sendMessage");
@@ -144,6 +144,7 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
       inline_keyboard: Array<Array<{ callback_data?: string }>>;
     };
     const callbacks = markup.inline_keyboard.flat().map((b) => b.callback_data);
+    expect(markup.inline_keyboard[0]?.[0]).toMatchObject({web_app:{url:"https://bot.example/admin/?tab=student"}});
     expect(callbacks).toContain("cmd:today");
     expect(callbacks).toContain("cmd:schedule:current");
     expect(callbacks).toContain("cmd:food");

@@ -66,6 +66,7 @@ export async function handleStudentCommand(
   nowMs = Date.now(),
   editMessageId?: number,
   firstName?: string,
+  panelUrl?: string,
 ): Promise<boolean> {
   const raw = command.trim();
   const token = raw.startsWith("/")
@@ -217,6 +218,11 @@ export async function handleStudentCommand(
         ].flatMap(([key, label]) => (stale(key!) ? [label + " · " + stale(key!).trim()] : [])),
       ].join("\n");
       const menu = formatWelcomeMenu(text);
+      if (panelUrl?.startsWith("https://")) {
+        menu.replyMarkup.inline_keyboard.unshift([
+          { text: "باز کردن مینی‌اپ", style: "primary", web_app: { url: panelUrl + "?tab=student" } },
+        ]);
+      }
       return reply(menu.text, menu.replyMarkup.inline_keyboard, undefined, true);
     }
     case "schedule": {

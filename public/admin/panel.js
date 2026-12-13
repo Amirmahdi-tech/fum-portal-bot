@@ -41,6 +41,25 @@ let bearer,
   logSeq = 0,
   poll,
   saving = false;
+const studentLaunch = new URLSearchParams(location.search).get("tab") === "student";
+if (studentLaunch) {
+  document.title = "دستیار دانشگاه فردوسی";
+  $("notice").textContent = "در حال دریافت برنامهٔ دانشجویی…";
+  if (telegram?.initData) {
+    const preload = document.createElement("link");
+    preload.rel = "modulepreload";
+    preload.href = "./student.js";
+    document.head.append(preload);
+    for (const href of ["campus.svg", "robot.webp"]) {
+      const image = document.createElement("link");
+      image.rel = "preload";
+      image.as = "image";
+      image.href = href;
+      document.head.append(image);
+    }
+  }
+}
+let student, firstName, expires, expiryTimer;
 const theme = () =>
   (document.documentElement.dataset.theme =
     telegram?.colorScheme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
@@ -64,6 +83,12 @@ function notice(text, bad = false) {
 function fail(error) {
   if (error.message === "REOPEN") {
     bearer = null;
+    clearTimeout(expiryTimer);
+    student?.destroy();
+    student = null;
+    $("student").hidden = true;
+    $("management").hidden = false;
+    telegram?.BackButton?.hide();
     clearTimeout(poll);
     $("app").hidden = true;
     $("change").reset();
@@ -189,7 +214,8 @@ function tab(id) {
     conceal();
     $("password").value = "";
     telegram?.BackButton?.show();
-  } else telegram?.BackButton?.hide();
+  } else if (studentLaunch) telegram?.BackButton?.show();
+  else telegram?.BackButton?.hide();
   if (currentTab === "logs") logs().catch(fail);
 }
 async function refresh() {
@@ -233,7 +259,41 @@ for (const el of document.querySelectorAll("[data-filter]"))
     logs().catch(fail);
   };
 $("more").onclick = () => logs(true).catch(fail);
-telegram?.BackButton?.onClick(() => tab("account"));
+telegram?.BackButton?.onClick(() => {
+  if (!$("student").hidden || !bearer) return;
+  if (studentLaunch && currentTab === "account") showStudent();
+  else tab("account");
+});
+
+function showStudent() {
+  if (!bearer || !student) return;
+  clearTimeout(poll);
+  $("change").reset();
+  $("pair").reset();
+  conceal();
+  notice("");
+  $("management").hidden = true;
+  $("student").hidden = false;
+  student.open();
+}
+$("returnStudent").onclick = showStudent;
+async function showManagement() {
+  student.close();
+  $("student").hidden = true;
+  $("management").hidden = false;
+  $("returnStudent").hidden = false;
+  $("app").hidden = true;
+  notice("در حال دریافت اطلاعات حساب…");
+  try {
+    await refresh();
+    if (!bearer || !$("student").hidden) return;
+    notice("");
+    $("app").hidden = false;
+    tab("account");
+  } catch (error) {
+    fail(error);
+  }
+}
 
 $("change").onsubmit = async (event) => {
   event.preventDefault();
@@ -301,16 +361,32 @@ $("cancel").onclick = async () => {
 };
 async function start() {
   if (!telegram?.initData) throw new Error("REOPEN");
-  bearer = (await api("session", { initData: telegram.initData })).token;
+  if (!bearer) {
+    const session = await api("session", { initData: telegram.initData });
+    bearer = session.token;
+    firstName = session.firstName;
+    expires = Date.now() + 600000;
+    expiryTimer = setTimeout(() => fail(new Error("REOPEN")), 600000);
+  }
+  if (studentLaunch) {
+    const { createStudent } = await import("./student.js");
+    if (!bearer) return;
+    student ??= createStudent($("student"), firstName, () => api("student"), showManagement, fail);
+    showStudent();
+    return;
+  }
   await refresh();
   $("app").hidden = false;
   notice("");
   tab(new URLSearchParams(location.search).get("tab"));
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && bearer && Date.now() >= expires) fail(new Error("REOPEN"));
+});
 $("refreshBtn").onclick = async () => {
   notice("");
   try {
-    if (!bearer) await start();
+    if (!bearer || $("app").hidden) await start();
     else await refresh();
   } catch (err) {
     fail(err);

@@ -11,6 +11,7 @@ import {
   readAccount,
 } from "./account";
 import { openPanel, panelOwner } from "./session";
+import { studentView } from "./student";
 
 const messages: Record<string, string> = {
   AUTH_FAILED: "اطلاعات ورود را بررسی کن.",
@@ -87,13 +88,15 @@ export async function adminApi(
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return panelJSON({ error: "INVALID" }, 400);
   if (path === "session") {
-    const token = await openPanel(env, body.initData, now);
-    return token ? panelJSON({ token }) : panelJSON({ error: "REOPEN" }, 401);
+    const session = await openPanel(env, body.initData, now);
+    return session ? panelJSON(session) : panelJSON({ error: "REOPEN" }, 401);
   }
   if (!(await panelOwner(request, env, now))) return panelJSON({ error: "REOPEN" }, 401);
   const db = env.DB;
   const repo = new BotRepository(db);
   switch (path) {
+    case "student":
+      return panelJSON(await studentView(repo, db, now));
     case "status": {
       const [settings, account, pending, device, relay, success, sessions, events] = await Promise.all([
         repo.getSettings(),

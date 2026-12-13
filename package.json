@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:student": "esbuild miniapp/student.jsx --jsx=automatic --bundle --minify --format=esm --outfile=public/admin/student.js --loader:.css=text",
+    "test:student": "npm run build:student && node miniapp/verify.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "relay": "tsx relay/agent.ts",
@@ -18,7 +20,12 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.11.3",
+    "@phosphor-icons/react": "^2.1.10",
     "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.65.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",

@@ -402,7 +402,7 @@ function isAbsentSession(detail: AttendanceSessionDetail): boolean {
   return !/(?:حاضر|present)/i.test(normalizeText(detail.status));
 }
 
-function extractAbsentDateSet(record: AttendanceCourseRecord | undefined): Set<string> {
+export function extractAbsentDateSet(record: AttendanceCourseRecord | undefined): Set<string> {
   const dates = new Set<string>();
   if (!record) return dates;
   for (const d of record.details) {

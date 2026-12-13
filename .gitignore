@@ -6,6 +6,8 @@ relay/.env
 relay/session.enc.json
 dist/
 coverage/
+public/admin/student.js
+public/admin/student.js.LEGAL.txt
 
 relay/*.account.enc.json*
 relay/*.enc.json.*

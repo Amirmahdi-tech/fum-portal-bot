@@ -577,7 +577,7 @@ export function parsePooyaFoodMenu(raw: string, nowMs: number = Date.now()): Foo
   return buildFoodMenuDays(entries, nowMs);
 }
 
-function isActiveReservationStatus(statusRaw: string | null, fallbackRowText?: string): boolean {
+export function isActiveReservationStatus(statusRaw: string | null, fallbackRowText?: string): boolean {
   if (statusRaw === null) {
     return fallbackRowText ? !CANCELLED_STATUS_RE.test(fallbackRowText) : false;
   }
