@@ -567,7 +567,7 @@ function mapAssignIndexColumns(row: ParsedRow): AssignColumns | null {
       due = i;
     } else if (title === -1 && /^(?:نام|name|assignment|تکلیف|عنوان)$/.test(h)) {
       title = i;
-    } else if (title === -1 && /name|assignment|تکلیف|عنوان/.test(h)) {
+    } else if (title === -1 && /name|assignment|تکلیف|تکالیف|عنوان/.test(h)) {
       title = i;
     } else if (grade === -1 && /grade|نمره/.test(h)) {
       grade = i;

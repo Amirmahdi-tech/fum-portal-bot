@@ -120,6 +120,16 @@ describe("VU parser", () => {
     }
   });
 
+  it("recognizes the Persian plural heading in Moodle's sectioned assignment table", () => {
+    const rows = parseVuAssignIndex(`
+      <table class="generaltable">
+        <tr><th>موضوع</th><th>تکالیف</th><th>مهلت تحویل</th><th>تحویل</th><th>نمره</th></tr>
+        <tr><td>۱</td><td><a href="/mod/assign/view.php?id=101">تمرین</a></td>
+          <td>-</td><td>تحویل نشده</td><td>-</td></tr>
+      </table>`, "https://vu.um.ac.ir/mod/assign/index.php?id=456");
+    expect(rows).toMatchObject([{ cmid: "101", title: "تمرین", submissionStatus: "new" }]);
+  });
+
   it("parses vu-assign-index.html without confusing مهلت تحویل with وضعیت تحویل", () => {
     const html = loadFixture("vu-assign-index.html");
     const rows = parseVuAssignIndex(html, "https://vu.um.ac.ir/mod/assign/index.php?id=456");
