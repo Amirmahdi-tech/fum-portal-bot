@@ -573,6 +573,20 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
     expect(text).not.toContain("✅");
   });
 
+  it("selects Pooya-only relay, queues schedule and keeps the VU session visible", async () => {
+    const { tg, calls } = createMockTelegramClient();
+    await handleTelegramUpdate(makeCallbackUpdate("adm:set_transport:POOYA_RELAY"), mockEnv, repo, snapshots, tg);
+    expect((await repo.getSettings()).transportMode).toBe("POOYA_RELAY");
+    const panel = String(calls.find(c => c.method === "editMessageText")?.body.text);
+    expect(panel).toContain("هنوز متصل نشده");
+    expect(panel).toContain("<code>vu</code>");
+    expect(panel).not.toContain("<code>pooya</code>");
+    await handleTelegramUpdate(makeCallbackUpdate("adm:sync:schedule"), mockEnv, repo, snapshots, tg);
+    expect((await repo.getJob("manual:pooya_schedule"))?.lastStatus).toBe("queued");
+    await handleTelegramUpdate(makeCallbackUpdate("adm:cookie_inject:pooya"), mockEnv, repo, snapshots, tg);
+    expect((await repo.getSettings()).adminPendingAction).toBeNull();
+  });
+
   it("shows relay state instead of Worker cookies when no relay has connected", async () => {
     await repo.updateSettings({ transportMode: "PULL_RELAY" });
     const { tg, calls } = createMockTelegramClient();

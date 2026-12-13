@@ -8,7 +8,7 @@ import { extractCmidFromUrl } from "../portal/vu/parser";
 import { executeDirectTick } from "../scheduler/executor";
 import type { PlannedJobModule } from "../scheduler/planner";
 import { resolveCurrentParity } from "../scheduler/reminders";
-import type { BotSettings, ModuleName, SessionScope } from "../types/domain";
+import { usesRelay, type BotSettings, type ModuleName, type SessionScope } from "../types/domain";
 import type { InlineKeyboardButton, InlineKeyboardMarkup, TelegramClient, TelegramUpdate } from "./api";
 import { handleStudentCommand } from "./commands";
 import { formatAdminDashboard, formatConnectionLines, PERSIAN_WEEKDAYS } from "./formatters";
@@ -63,7 +63,9 @@ function renderSyncMenu(settings: BotSettings): { text: string; replyMarkup: Inl
   const modeDesc =
     settings.transportMode === "DIRECT"
       ? "حالت فعلی: <code>DIRECT</code> (اجرای مستقیم و فوری روی Worker)"
-      : "حالت فعلی: <code>PULL_RELAY</code> (زمان‌بندی فوری برای دریافت توسط رله کششی)";
+      : settings.transportMode === "POOYA_RELAY"
+        ? "پویا از طریق رله و VU مستقیم از Cloudflare همگام می‌شود."
+        : "حالت فعلی: <code>PULL_RELAY</code> (زمان‌بندی فوری برای دریافت توسط رله کششی)";
 
   return {
     text: [
@@ -244,10 +246,16 @@ async function renderTransportView(
             callback_data: "adm:set_transport:PULL_RELAY",
           },
         ],
-        [
-          { text: "🍪 تزریق کوکی پویا", callback_data: "adm:cookie_inject:pooya" },
+        [{
+          text: (settings.transportMode === "POOYA_RELAY" ? "✓ " : "") + "پویا با رله، VU مستقیم",
+          callback_data: "adm:set_transport:POOYA_RELAY",
+        }],
+        ...(settings.transportMode === "PULL_RELAY" ? [] : [[
+          ...(settings.transportMode === "DIRECT"
+            ? [{ text: "🍪 تزریق کوکی پویا", callback_data: "adm:cookie_inject:pooya" }]
+            : []),
           { text: "🍪 تزریق کوکی VU", callback_data: "adm:cookie_inject:vu" },
-        ],
+        ]]),
         [
           { text: "🔓 ریست مدارشکن", callback_data: "adm:cb_reset" },
           { text: "🗑️ پاک‌سازی نشست‌ها", callback_data: "adm:session_clear" },
@@ -397,7 +405,7 @@ async function handleManualSyncCallback(
       return false;
   }
 
-  if (settings.transportMode === "PULL_RELAY") {
+  if (usesRelay(settings.transportMode, forceModule)) {
     const jobsToQueue: Array<{ jobKey: string; module: string; targetId: string | null }> =
       target === "vu"
         ? [
@@ -793,7 +801,7 @@ export async function handleAdminCallback(
 
   if (data.startsWith("adm:set_transport:")) {
     const mode = data.slice("adm:set_transport:".length);
-    if (mode !== "DIRECT" && mode !== "PULL_RELAY") {
+    if (mode !== "DIRECT" && mode !== "PULL_RELAY" && mode !== "POOYA_RELAY") {
       await tg.answerCallbackQuery(callbackId, "حالت ارتباط نامعتبر");
       return false;
     }
@@ -822,6 +830,10 @@ export async function handleAdminCallback(
   if (data === "adm:cookie_inject:pooya" || data === "adm:cookie_inject:vu") {
     const scope: SessionScope = data === "adm:cookie_inject:pooya" ? "pooya" : "vu";
     const settings = await repo.getSettings();
+    if (usesRelay(settings.transportMode, scope + "_session")) {
+      await tg.answerCallbackQuery(callbackId, "نشست این سامانه روی دستگاه رله است. کوکی ارسال نکنید.");
+      return true;
+    }
     await repo.updateSettings(
       {
         adminPendingAction: {
@@ -835,9 +847,7 @@ export async function handleAdminCallback(
 
     const domainLabel = scope === "pooya" ? "پویا (pooya.um.ac.ir)" : "VU (vu.um.ac.ir)";
     const ipBindingWarning =
-      settings.transportMode === "DIRECT"
-        ? "\n\n⚠️ <b>هشدار مهم حالت DIRECT (محدودیت IP / IP-Binding):</b>\nچون روش ارتباط فعلی <code>DIRECT</code> است، سرور Cloudflare Worker با آی‌پی متفاوت از مرورگر شما به سامانه متصل می‌شود و ممکن است نشست به دلیل محدودیت IP-Binding توسط دانشگاه رد شود. برای پایداری کامل استفاده از حالت <code>PULL_RELAY</code> توصیه می‌شود."
-        : "";
+      "\n\n⚠️ <b>هشدار حالت DIRECT (IP-Binding)</b>\nآی‌پی Worker با مرورگر شما متفاوت است و ممکن است دانشگاه نشست را رد کند.";
 
     await editAdminPanel(tg, chatId, messageId, {
       text: [
@@ -1037,9 +1047,9 @@ export async function handlePendingAdminInput(
       const scopeRaw = pending.meta?.scope;
       const scope: SessionScope | null =
         scopeRaw === "pooya" || scopeRaw === "vu" ? scopeRaw : null;
-      if (!scope) {
+      if (!scope || usesRelay(settings.transportMode, scope + "_session")) {
         await repo.updateSettings({ adminPendingAction: null }, nowMs);
-        return false;
+        return true;
       }
 
       const domain = scope === "pooya" ? "pooya.um.ac.ir" : "vu.um.ac.ir";

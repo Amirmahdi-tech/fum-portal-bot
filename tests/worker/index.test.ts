@@ -583,6 +583,35 @@ describe("Worker Entrypoint, Security Middleware & Pull-Relay API (Miniflare D1)
     expect(mock.telegramCalls).toHaveLength(1);
   });
 
+  it("routes only Pooya to the relay while keeping VU on the Worker", async () => {
+    const nowMs = tehranMs(2026, 12, 14, 14, 35);
+    await repo.updateSettings({ transportMode: "POOYA_RELAY" }, nowMs);
+    await snapshots.upsertVuCourse({ courseId: "101", title: "Example",
+      url: "https://vu.um.ac.ir/course/view.php?id=101", isMuted: false, initialized: false,
+      lastCheckedAt: nowMs });
+    const headers = await buildSignedRelayHeaders(mockEnv.RELAY_AUTH_SECRET, nowMs, "only-pooya", "");
+    const response = await handleFetchRequest(
+      new Request("https://bot.example.com/api/relay/jobs", { headers }),
+      mockEnv, createExecutionContext(), { nowMs },
+    );
+    const payload = await response.json<{ jobs: { module: string }[]; vuCourses: unknown[] }>();
+    expect(payload.jobs.map(j => j.module)).toEqual(["pooya_bundle"]);
+    expect(payload.vuCourses).toEqual([]);
+    const otherDevice = await buildSignedRelayHeaders(mockEnv.RELAY_AUTH_SECRET, nowMs, "second-device", "");
+    const otherResponse = await handleFetchRequest(
+      new Request("https://bot.example.com/api/relay/jobs", { headers: otherDevice }),
+      mockEnv, createExecutionContext(), { nowMs },
+    );
+    expect((await otherResponse.json<{jobs: unknown[]}>()).jobs).toEqual([]);
+    const hosts = new Set<string>();
+    await runScheduledTick(mockEnv, { nowMs, delayMs: 0, fetchImpl: async input => {
+      hosts.add(new URL(String(input)).hostname);
+      return new Response(null, { status: 522 });
+    } });
+    expect([...hosts]).toEqual(["vu.um.ac.ir"]);
+    expect((await repo.getSettings()).circuitState).toBe("CLOSED");
+  });
+
   it("warns once after the grace period when relay never connected", async () => {
     const start = tehranMs(2026, 12, 14, 8, 0);
     await repo.updateSettings({ transportMode: "PULL_RELAY" }, start);

@@ -161,7 +161,7 @@ const isBoolean = (v: unknown): v is boolean => typeof v === "boolean";
 
 const SETTING_PARSERS: { [K in keyof BotSettings]: SettingParser<K> } = {
   botState: (v) => (v === "ACTIVE" || v === "PAUSED" ? v : undefined),
-  transportMode: (v) => (v === "DIRECT" || v === "PULL_RELAY" ? v : undefined),
+  transportMode: (v) => (v === "DIRECT" || v === "PULL_RELAY" || v === "POOYA_RELAY" ? v : undefined),
   circuitState: (v) => (v === "CLOSED" || v === "OPEN" ? v : undefined),
   circuitOpenedAt: (v) => (v === null || isFiniteNumber(v) ? v : undefined),
   circuitReason: (v) => (isNullableString(v) ? v : undefined),

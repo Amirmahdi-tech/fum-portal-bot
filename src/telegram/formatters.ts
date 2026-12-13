@@ -508,11 +508,19 @@ export function formatConnectionLines(
   relay: RelayState,
   nowMs: number,
 ): string[] {
-  if (settings.transportMode === "PULL_RELAY") {
+  if (settings.transportMode !== "DIRECT") {
     const last = relay.lastHeartbeatAt;
     const status = last === null
       ? "⚠️ رله هنوز متصل نشده است. همگام‌سازی در انتظار دستگاه شماست."
       : `• رله: ${nowMs - last > settings.relayOfflineAlertHours * HOUR_MS ? "آفلاین" : "آخرین ارتباط"} (${escapeTelegramHtml(formatJalaliDateTime(last))})`;
+    if (settings.transportMode === "POOYA_RELAY") {
+      return [
+        "نشست پویا روی دستگاه رله است. VU مستقیم از Cloudflare بررسی می‌شود.",
+        status,
+        formatSessionLine("vu", sessions.vu),
+        formatSessionLine("oauth", sessions.oauth),
+      ];
+    }
     return [status, "نشست‌های دانشگاه روی دستگاه رله نگهداری می‌شوند."];
   }
   return [

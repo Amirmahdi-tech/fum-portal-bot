@@ -7,7 +7,7 @@ import { type PlannedJobModule, type PlannedPortalJob, planDuePortalJobs } from 
 import { collectDueReminders, dispatchPendingAlerts } from "./scheduler/reminders";
 import { handleTelegramUpdate } from "./telegram/admin";
 import { TelegramClient, type TelegramUpdate } from "./telegram/api";
-import type { PendingAlert, RelayResultPayload } from "./types/domain";
+import { usesRelay, type PendingAlert, type RelayResultPayload } from "./types/domain";
 
 const MAX_TELEGRAM_BODY_BYTES = 256 * 1024;
 const MAX_RELAY_BODY_BYTES = 2 * 1024 * 1024;
@@ -313,7 +313,7 @@ async function handleRelayGetJobs(
     pooyaAttendanceUrl: settings.pooyaAttendanceUrl,
   };
 
-  if (settings.transportMode !== "PULL_RELAY" || settings.circuitState !== "CLOSED") {
+  if (settings.transportMode === "DIRECT" || settings.circuitState !== "CLOSED") {
     return Response.json({
       ok: true,
       serverTime: nowMs,
@@ -327,7 +327,7 @@ async function handleRelayGetJobs(
   const [plannedJobs, storedJobs, vuCourses] = await Promise.all([
     planDuePortalJobs(repo, snapshots, nowMs),
     repo.listJobs(),
-    snapshots.listVuCourses(false),
+    settings.transportMode === "PULL_RELAY" ? snapshots.listVuCourses(false) : [],
   ]);
 
   const jobs: PlannedPortalJob[] = [...plannedJobs];
@@ -349,10 +349,15 @@ async function handleRelayGetJobs(
     }
   }
 
+  const relayJobs = jobs.filter(job => usesRelay(settings.transportMode, job.module));
+  // One batch per lease even when the phone and laptop poll simultaneously.
+  // A disconnected device cannot hold the queue indefinitely.
+  const claimed = relayJobs.length > 0 &&
+    await repo.acquireLock("relay_batch", crypto.randomUUID(), 120_000, nowMs);
   return Response.json({
     ok: true,
     serverTime: nowMs,
-    jobs,
+    jobs: claimed ? relayJobs : [],
     vuCourses,
     customUrls,
   });
@@ -372,6 +377,10 @@ async function handleRelayPostResults(
   const payload = parseRelayResultPayload(auth.rawBody);
   if (!payload) {
     return Response.json({ error: "Invalid relay result payload" }, { status: 400 });
+  }
+  const settings = await auth.repo.getSettings();
+  if (!usesRelay(settings.transportMode, payload.module) || settings.circuitState !== "CLOSED") {
+    return Response.json({ error: "Relay module inactive" }, { status: 409 });
   }
 
   const snapshots = new SnapshotRepository(env.DB);
@@ -481,14 +490,16 @@ export async function runScheduledTick(
     });
   };
 
+  let relayRemindersSent = 0;
   if (settings.transportMode === "PULL_RELAY") {
     const dueReminders = await collectDueReminders(repo, snapshots, nowMs);
-    const reminderStats =
-      dueReminders.length > 0
-        ? await dispatchPendingAlerts(repo, dueReminders, sendAlert, nowMs)
-        : { sent: 0, skipped: 0, failed: 0 };
+    if (dueReminders.length) {
+      relayRemindersSent = (await dispatchPendingAlerts(repo, dueReminders, sendAlert, nowMs)).sent;
+    }
+  }
 
-    let relayOfflineNotified = false;
+  let relayOfflineNotified = false;
+  if (settings.transportMode !== "DIRECT") {
     const relay = await repo.getRelayState();
     const offlineThresholdMs = settings.relayOfflineAlertHours * HOUR_MS;
 
@@ -501,26 +512,32 @@ export async function runScheduledTick(
       const offlineMsg = relay.lastHeartbeatAt === null
         ? "⚠️ رله هنوز متصل نشده است. برای دریافت اطلاعات تازه، رله را روی گوشی یا لپ‌تاپ اجرا کنید یا اتصال مستقیم را انتخاب کنید."
         : `⚠️ بیش از ${settings.relayOfflineAlertHours} ساعت از آخرین اتصال رابط آی‌پی ایران می‌گذرد. یادآوری‌ها با اطلاعات قبلی ادامه دارند.`;
-      await tg.sendMessage(env.ALLOWED_CHAT_ID, offlineMsg, {
-        parseMode: "HTML",
-        disableWebPagePreview: true,
-      });
-      await repo.markRelayOfflineNotified(nowMs);
-      relayOfflineNotified = true;
+      const suffix = settings.transportMode === "POOYA_RELAY" ? "\nارتباط VU همچنان مستقیم است." : "";
+      try {
+        await tg.sendMessage(env.ALLOWED_CHAT_ID, offlineMsg + suffix, {
+          parseMode: "HTML", disableWebPagePreview: true,
+        });
+        await repo.markRelayOfflineNotified(nowMs);
+        relayOfflineNotified = true;
+      } catch {
+        await repo.appendLog("warn", "relay", "Failed to send offline notice", undefined, nowMs);
+      }
     }
+  }
 
+  if (settings.transportMode === "PULL_RELAY") {
     console.log(
       JSON.stringify({
         level: "info",
         message: "scheduled tick completed",
         transportMode: settings.transportMode,
-        remindersSent: reminderStats.sent,
+        remindersSent: relayRemindersSent,
         relayOfflineNotified,
       }),
     );
 
     return {
-      remindersSent: reminderStats.sent,
+      remindersSent: relayRemindersSent,
       relayOfflineNotified,
     };
   }
@@ -550,14 +567,14 @@ export async function runScheduledTick(
       message: "scheduled tick completed",
       transportMode: settings.transportMode,
       remindersSent: summary.remindersSent,
-      relayOfflineNotified: false,
+      relayOfflineNotified,
       directSummary,
     }),
   );
 
   return {
     remindersSent: summary.remindersSent,
-    relayOfflineNotified: false,
+    relayOfflineNotified,
     directSummary,
   };
 }

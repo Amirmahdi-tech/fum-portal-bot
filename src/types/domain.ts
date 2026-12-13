@@ -2,7 +2,11 @@ export type Parity = "even" | "odd";
 
 export type WeekType = "all" | "even" | "odd";
 
-export type TransportMode = "DIRECT" | "PULL_RELAY";
+export type TransportMode = "DIRECT" | "PULL_RELAY" | "POOYA_RELAY";
+
+export function usesRelay(mode: TransportMode, module: string): boolean {
+  return mode === "PULL_RELAY" || (mode === "POOYA_RELAY" && module.startsWith("pooya_"));
+}
 
 export type BotState = "ACTIVE" | "PAUSED";
 

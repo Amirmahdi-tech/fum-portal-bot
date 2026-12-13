@@ -1,4 +1,5 @@
 import type { BotRepository } from "../db/repository";
+import { usesRelay } from "../types/domain";
 import type { SnapshotRepository } from "../db/snapshots";
 import { formatJalaliDateTime, getTehranParts } from "../lib/jalali";
 import { escapeTelegramHtml } from "../lib/text";
@@ -890,9 +891,11 @@ export async function executeDirectTick(params: {
     }
   }
 
-  const plannedJobs = await planDuePortalJobs(params.repo, params.snapshots, nowMs, {
+  const { transportMode } = await params.repo.getSettings();
+  const dueJobs = await planDuePortalJobs(params.repo, params.snapshots, nowMs, {
     forceModule: params.forceModule,
   });
+  const plannedJobs = dueJobs.filter(job => !usesRelay(transportMode, job.module));
 
   if (plannedJobs.length === 0) {
     return {
@@ -926,9 +929,11 @@ export async function executeDirectTick(params: {
 
   try {
     const settings = await params.repo.getSettings();
-    if (settings.circuitState !== "CLOSED" || settings.transportMode !== "DIRECT") {
-      return { remindersSent, jobsPlanned: plannedJobs.length, jobsExecuted, failureCodes,
-        alertsEmitted, lockAcquired: true, circuitOpened: settings.circuitState === "OPEN" };
+    if (settings.circuitState !== "CLOSED" || settings.transportMode !== transportMode) {
+      return {
+        remindersSent, jobsPlanned: plannedJobs.length, jobsExecuted, failureCodes,
+        alertsEmitted, lockAcquired: true, circuitOpened: settings.circuitState === "OPEN",
+      };
     }
     const { jar, priorLastOkAt } = await loadCombinedCookieJar(
       params.repo,
