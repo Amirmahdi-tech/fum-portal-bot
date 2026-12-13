@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="fa">
+<head>
+  <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <title>برنامه هفتگی دانشجو</title>
+  <script>
+    function ShowCourseSyllabus(code, grp) { return code + "-" + grp; }
+  </script>
+</head>
+<body>
+  <form method="post" action="ShowStSchedule.php">
+    <input type="hidden" name="EduYear" value="1404">
+    <input type="hidden" name="semester" value="2">
+  </form>
+  <table class="outer-layout">
+    <tr>
+      <td class="sidebar">منوی سامانه</td>
+      <td class="content-cell">
+        <table class="schedule-grid" border="1">
+          <tr>
+            <th>روز / ساعت</th>
+            <th>6-7</th>
+            <th>7-8</th>
+            <th>8-9</th>
+            <th>9-10</th>
+            <th>10-11</th>
+            <th>11-12</th>
+            <th>12-13</th>
+            <th>13-14</th>
+          </tr>
+          <tr>
+            <th>شنبه</th>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td colspan="2" onclick='ShowCourseSyllabus("40123","1")'>
+              <font color="red">زوج</font><br>
+              <span title="مهندسی -> کلاس 204">📍</span>
+              مبانی برنامه‌سازی (40123), دکتر رضایی, (کلاس 204)
+            </td>
+            <td colspan="2" onclick='ShowCourseSyllabus("40210","2")'>
+              <font color="blue">فرد</font><br>
+              <span title="علوم پایه -> تالار 1">📍</span>
+              ریاضی عمومی ۱ (40210)، دکتر احمدي، (تالار 1) *
+            </td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+          </tr>
+          <tr>
+            <th>یکشنبه</th>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td colspan="2" onclick='ShowCourseSyllabus("40305","1")'>
+              <span title="مهندسی -> آزمایشگاه شبکه">📍</span>
+              شبكه‌های كامپيوتری (40305), مهندس کریمی, (آزمایشگاه شبکه)
+            </td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+          </tr>
+          <tr>
+            <th>دوشنبه</th>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td colspan="2" onclick='ShowCourseSyllabus("40123","1")'>
+              <font color="red">زوج</font><br>
+              <span title="مهندسی -> کلاس 204">📍</span>
+              مبانی برنامه‌سازی (40123), دکتر رضایی, (کلاس 204)
+            </td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+          </tr>
+          <tr>
+            <th>سه‌شنبه</th>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+            <td>&nbsp;</td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
