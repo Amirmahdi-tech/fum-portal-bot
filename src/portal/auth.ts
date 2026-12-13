@@ -352,10 +352,10 @@ function isAuthenticatedPooyaPage(page: PortalResponse): boolean {
   } catch {
     return false;
   }
-  if (host !== "pooya.um.ac.ir") return false;
+  if (host !== "pooya.um.ac.ir" || page.status < 200 || page.status >= 300) return false;
 
   const normalized = toEnglishDigits(page.text);
-  return /(?:13|14)\d{2}|سال تحصیلی|نیمسال|هفته\s*(?:زوج|فرد)|ShowStSchedule|GradeItems/i.test(
+  return /(?:13|14)\d{2}\s*-\s*(?:13|14)\d{2}|سال تحصیلی|نیمسال|هفته\s*(?:زوج|فرد)|ShowStSchedule|GradeItems/i.test(
     normalized,
   );
 }

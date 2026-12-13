@@ -240,6 +240,13 @@ export class PortalHttpClient {
           );
         }
 
+        if (response.status >= 500) {
+          await response.body?.cancel().catch(() => {});
+          throw new PortalError("NETWORK", `HTTP ${response.status} at ${host}`, {
+            statusCode: response.status, url: currentUrl,
+          });
+        }
+
         const location = response.headers.get("location");
         if (REDIRECT_STATUSES.has(response.status) && location) {
           await response.body?.cancel().catch(() => {});

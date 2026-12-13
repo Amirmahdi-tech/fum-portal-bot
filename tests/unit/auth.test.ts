@@ -241,6 +241,23 @@ describe("PortalHttpClient", () => {
 });
 
 describe("UmAuthClient", () => {
+  it("classifies an upstream HTTP failure before login and stops at the first GET", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("Bad gateway", { status: 522 }));
+    const auth = new UmAuthClient(new PortalHttpClient(new CookieJar(), { fetchImpl }), {
+      username: "student", password: "private",
+    });
+    await expect(auth.ensurePooyaSession()).rejects.toMatchObject({
+      code: "NETWORK", statusCode: 522, message: "HTTP 522 at pooya.um.ac.ir",
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat a four-digit year in an error page as a Pooya session", async () => {
+    const fetchImpl: typeof fetch = async () => new Response("<html>Copyright 1405</html>");
+    const auth = new UmAuthClient(new PortalHttpClient(new CookieJar(), { fetchImpl }));
+    expect((await auth.checkPooyaSession()).ok).toBe(false);
+  });
+
   it("reuses active Pooya session without logging in", async () => {
     const jar = new CookieJar();
     const fetchMock = vi.fn<typeof fetch>(async () => {
