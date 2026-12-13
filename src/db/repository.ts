@@ -494,6 +494,11 @@ export class BotRepository {
     }));
   }
 
+  async getTransportChangedAt(): Promise<number | null> {
+    return this.db.prepare("SELECT updated_at FROM settings WHERE key = 'transportMode'")
+      .first<number>("updated_at");
+  }
+
   async getRelayState(): Promise<RelayState> {
     const row = await this.db
       .prepare(

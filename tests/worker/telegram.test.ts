@@ -244,6 +244,8 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
     expect(text).toContain("DIRECT");
     expect(text).toContain("فرد");
     expect(text).toContain("pooya");
+    expect(text).toContain("آخرین تأیید");
+    expect(text).toContain("بدون نشست");
     expect(text).toContain("خاموش");
   });
 
@@ -323,6 +325,9 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
 
     const loaded = await repo.loadEncryptedSession("pooya", mockEnv.SESSION_ENC_KEY);
     expect(loaded).not.toBeNull();
+    expect(loaded?.lastOkAt).toBeNull();
+    await handleTelegramUpdate(makeMessageUpdate("/admin"), mockEnv, repo, snapshots, tg, { nowMs });
+    expect(calls.at(-1)?.body.text).toContain("تأیید نشده");
     expect(loaded?.cookies).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: "PHPSESSID", value: "secret123", domain: "pooya.um.ac.ir" }),
@@ -548,6 +553,34 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
     expect(String(healthEdit?.body.text)).toContain("درس‌های VU: <b>1</b>");
   });
 
+  it.each(["DIRECT", "PULL_RELAY"] as const)("blocks manual sync with an open circuit in %s", async (transportMode) => {
+    await repo.updateSettings({ circuitState: "OPEN", transportMode });
+    const { tg, calls } = createMockTelegramClient();
+    await handleTelegramUpdate(makeCallbackUpdate("adm:sync:vu"), mockEnv, repo, snapshots, tg);
+    expect(await repo.listJobs()).toEqual([]);
+    expect(calls[0]?.body.text).toContain("مدارشکن باز است");
+  });
+
+  it("does not report a failed portal request as a successful sync", async () => {
+    const { tg, calls } = createMockTelegramClient();
+    await handleTelegramUpdate(makeCallbackUpdate("adm:sync:grades"), mockEnv, repo, snapshots, tg, {
+      fetchImpl: async () => { throw new Error("network down"); },
+    });
+    const text = String(calls.find(c => c.method === "editMessageText")?.body.text);
+    expect(text).toContain("موفق: <b>0</b>");
+    expect(text).toContain("ناموفق: <b>1</b>");
+    expect(text).toContain("NETWORK");
+    expect(text).not.toContain("✅");
+  });
+
+  it("shows relay state instead of Worker cookies when no relay has connected", async () => {
+    await repo.updateSettings({ transportMode: "PULL_RELAY" });
+    const { tg, calls } = createMockTelegramClient();
+    await handleTelegramUpdate(makeMessageUpdate("/admin"), mockEnv, repo, snapshots, tg);
+    expect(calls[0]?.body.text).toContain("هنوز متصل نشده");
+    expect(calls[0]?.body.text).not.toContain("بدون نشست");
+  });
+
   it("10. adm:sync:grades in DIRECT mode invokes executeDirectTick and persists fetched grades", async () => {
     const nowMs = tehranMs(2026, 12, 14, 16, 0);
     await repo.saveEncryptedSession(
@@ -589,6 +622,7 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
 
     const edit = calls.filter((c) => c.method === "editMessageText").pop();
     expect(String(edit?.body.text)).toContain("وظایف اجراشده: <b>1</b>");
+    expect(String(edit?.body.text)).toContain("موفق: <b>1</b>");
     const grades = await snapshots.listPooyaGrades();
     expect(grades.some((g) => g.courseName.includes("معماری کامپیوتر") && g.gradeValue === "17.5")).toBe(
       true,

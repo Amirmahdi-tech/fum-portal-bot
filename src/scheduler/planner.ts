@@ -126,7 +126,7 @@ async function planForcedJobs(
 
 /**
  * Plans anti-ban round-robin portal sync jobs for the current cron tick.
- * Returns `[]` during quiet hours, paused bot state, or open circuit breaker unless `forceModule` is set.
+ * A manual request can override quiet hours and pause, never the circuit breaker.
  */
 export async function planDuePortalJobs(
   repo: BotRepository,
@@ -136,6 +136,7 @@ export async function planDuePortalJobs(
 ): Promise<PlannedPortalJob[]> {
   const settings = await repo.getSettings();
 
+  if (settings.circuitState !== "CLOSED") return [];
   if (opts?.forceModule) {
     return planForcedJobs(snapshots, settings, opts.forceModule);
   }
@@ -143,7 +144,6 @@ export async function planDuePortalJobs(
   const tehran = getTehranParts(new Date(nowMs));
   if (
     settings.botState !== "ACTIVE" ||
-    settings.circuitState !== "CLOSED" ||
     isWithinQuietHours(tehran, settings.quietHoursStart, settings.quietHoursEnd)
   ) {
     return [];
@@ -359,5 +359,24 @@ export async function planDuePortalJobs(
     }
   }
 
+  // A D1 operator can request a one-off read without a public trigger endpoint.
+  // Use only known modules and let markJobResult consume the queue status.
+  if (settings.transportMode === "DIRECT") {
+    const modules = [
+      ["pooya_schedule", settings.enabledModules.pooyaSchedule],
+      ["pooya_grades", settings.enabledModules.pooyaGrades],
+      ["pooya_food", settings.enabledModules.pooyaFood],
+      ["pooya_attendance", settings.enabledModules.pooyaAttendance],
+    ] as const;
+    for (const [module, enabled] of modules) {
+      const jobKey = `manual:${module}`;
+      const job = jobsByKey.get(jobKey);
+      if (!enabled || job?.module !== module || job.lastStatus !== "queued_manual" ||
+          job.nextRunAt > nowMs || planned.some(p => p.module === module) ||
+          bundleSubTasks.some(task => module === `pooya_${task}`)) continue;
+      planned.unshift({ jobKey, module, targetId: null, reason: "manual_queued" });
+      break;
+    }
+  }
   return planned.slice(0, MAX_JOBS_PER_NORMAL_TICK);
 }

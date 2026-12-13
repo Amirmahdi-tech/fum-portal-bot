@@ -49,6 +49,7 @@ export interface ScheduledTickResult {
   directSummary?: {
     jobsPlanned: number;
     jobsExecuted: number;
+    jobsFailed: number;
     alertsEmitted: number;
     lockAcquired: boolean;
     circuitOpened: boolean;
@@ -491,12 +492,15 @@ export async function runScheduledTick(
     const relay = await repo.getRelayState();
     const offlineThresholdMs = settings.relayOfflineAlertHours * HOUR_MS;
 
+    const referenceTime = relay.lastHeartbeatAt ?? await repo.getTransportChangedAt();
     if (
-      relay.lastHeartbeatAt !== null &&
-      nowMs - relay.lastHeartbeatAt > offlineThresholdMs &&
+      referenceTime !== null &&
+      nowMs - referenceTime > offlineThresholdMs &&
       relay.offlineAlertSentAt === null
     ) {
-      const offlineMsg = `⚠️ رابط آی‌پی ایران بیش از ${settings.relayOfflineAlertHours} ساعت است که متصل نشده؛ ربات تلگرام و یادآوری‌ها همچنان فعال‌اند اما چک تغییرات جدید متوقف است.`;
+      const offlineMsg = relay.lastHeartbeatAt === null
+        ? "⚠️ رله هنوز متصل نشده است. برای دریافت اطلاعات تازه، رله را روی گوشی یا لپ‌تاپ اجرا کنید یا اتصال مستقیم را انتخاب کنید."
+        : `⚠️ بیش از ${settings.relayOfflineAlertHours} ساعت از آخرین اتصال رابط آی‌پی ایران می‌گذرد. یادآوری‌ها با اطلاعات قبلی ادامه دارند.`;
       await tg.sendMessage(env.ALLOWED_CHAT_ID, offlineMsg, {
         parseMode: "HTML",
         disableWebPagePreview: true,
@@ -534,6 +538,7 @@ export async function runScheduledTick(
   const directSummary = {
     jobsPlanned: summary.jobsPlanned,
     jobsExecuted: summary.jobsExecuted,
+    jobsFailed: summary.failureCodes.length,
     alertsEmitted: summary.alertsEmitted,
     lockAcquired: summary.lockAcquired,
     circuitOpened: summary.circuitOpened,

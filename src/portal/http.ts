@@ -35,6 +35,19 @@ const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 20_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
+// Use fixed labels only. A provider error or a redirect URL can contain OAuth secrets.
+function networkCause(err: unknown): string {
+  if (!(err instanceof Error)) return "UNKNOWN";
+  const detail = err.message + (err.cause instanceof Error ? " " + err.cause.message : "");
+  if (/illegal invocation/i.test(detail)) return "ILLEGAL_INVOCATION";
+  if (/dns|enotfound|eai_again/i.test(detail)) return "DNS";
+  if (/tls|ssl|certificate/i.test(detail)) return "TLS";
+  if (/reset|disconnect|econnreset/i.test(detail)) return "CONNECTION_RESET";
+  if (/refused|econnrefused/i.test(detail)) return "CONNECTION_REFUSED";
+  if (/timed? ?out/i.test(detail)) return "TIMEOUT";
+  return err instanceof TypeError ? "TYPE_ERROR" : "UNKNOWN";
+}
+
 /**
  * Splits a folded `Set-Cookie` header string without breaking commas inside
  * `Expires=Wed, 21 Oct 2015 07:28:00 GMT` attributes.
@@ -134,7 +147,8 @@ export class PortalHttpClient {
     readonly jar: CookieJar,
     opts?: PortalHttpOptions,
   ) {
-    this.fetchImpl = opts?.fetchImpl ?? fetch;
+    // workerd rejects native fetch invoked with the client as its receiver.
+    this.fetchImpl = opts?.fetchImpl ?? ((input, init) => fetch(input, init));
     this.maxRedirects = opts?.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
     this.maxBodyBytes = opts?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
     this.timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -160,6 +174,7 @@ export class PortalHttpClient {
         { isAutoPostForm: allowAutoPost },
       );
 
+      const host = new URL(currentUrl).hostname;
       const headers = new Headers({
         "User-Agent": this.userAgent,
         Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",
@@ -201,11 +216,11 @@ export class PortalHttpClient {
           if (timedOut || (err instanceof Error && err.name === "AbortError")) {
             throw new PortalError(
               "TIMEOUT",
-              `Request timed out after ${this.timeoutMs}ms at ${currentUrl}`,
+              `Request timed out after ${this.timeoutMs}ms at ${host}`,
               { url: currentUrl, cause: err },
             );
           }
-          throw new PortalError("NETWORK", `Network error fetching ${currentUrl}`, {
+          throw new PortalError("NETWORK", `Network error fetching ${host} (${networkCause(err)})`, {
             url: currentUrl,
             cause: err,
           });
@@ -220,7 +235,7 @@ export class PortalHttpClient {
           await response.body?.cancel().catch(() => {});
           throw new PortalError(
             "HTTP_BLOCKED",
-            `HTTP ${response.status} blocked at ${currentUrl}`,
+            `HTTP ${response.status} blocked at ${host}`,
             { statusCode: response.status, url: currentUrl },
           );
         }
@@ -273,11 +288,11 @@ export class PortalHttpClient {
           if (timedOut || (err instanceof Error && err.name === "AbortError")) {
             throw new PortalError(
               "TIMEOUT",
-              `Response body timed out after ${this.timeoutMs}ms at ${currentUrl}`,
+              `Response body timed out after ${this.timeoutMs}ms at ${host}`,
               { statusCode: response.status, url: currentUrl, cause: err },
             );
           }
-          throw new PortalError("NETWORK", `Error reading response body at ${currentUrl}`, {
+          throw new PortalError("NETWORK", `Error reading response body at ${host} (${networkCause(err)})`, {
             statusCode: response.status,
             url: currentUrl,
             cause: err,

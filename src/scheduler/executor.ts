@@ -63,6 +63,7 @@ export interface TickSummary {
   remindersSent: number;
   jobsPlanned: number;
   jobsExecuted: number;
+  failureCodes: CircuitFailureOutcome["code"][];
   alertsEmitted: number;
   lockAcquired: boolean;
   circuitOpened: boolean;
@@ -898,6 +899,7 @@ export async function executeDirectTick(params: {
       remindersSent,
       jobsPlanned: 0,
       jobsExecuted: 0,
+      failureCodes: [],
       alertsEmitted,
       lockAcquired: false,
       circuitOpened: false,
@@ -911,6 +913,7 @@ export async function executeDirectTick(params: {
       remindersSent,
       jobsPlanned: plannedJobs.length,
       jobsExecuted: 0,
+      failureCodes: [],
       alertsEmitted,
       lockAcquired: false,
       circuitOpened: false,
@@ -918,10 +921,15 @@ export async function executeDirectTick(params: {
   }
 
   let jobsExecuted = 0;
+  const failureCodes: TickSummary["failureCodes"] = [];
   let circuitOpened = false;
 
   try {
     const settings = await params.repo.getSettings();
+    if (settings.circuitState !== "CLOSED" || settings.transportMode !== "DIRECT") {
+      return { remindersSent, jobsPlanned: plannedJobs.length, jobsExecuted, failureCodes,
+        alertsEmitted, lockAcquired: true, circuitOpened: settings.circuitState === "OPEN" };
+    }
     const { jar, priorLastOkAt } = await loadCombinedCookieJar(
       params.repo,
       params.env.SESSION_ENC_KEY,
@@ -1143,6 +1151,7 @@ export async function executeDirectTick(params: {
         jobsExecuted += 1;
       } catch (err) {
         const outcome = await breaker.recordFailure(job.module, err, nowMs);
+        failureCodes.push(outcome.code);
         await params.repo.markJobResult(
           job.jobKey,
           job.module,
@@ -1185,6 +1194,7 @@ export async function executeDirectTick(params: {
     remindersSent,
     jobsPlanned: plannedJobs.length,
     jobsExecuted,
+    failureCodes,
     alertsEmitted,
     lockAcquired: true,
     circuitOpened,

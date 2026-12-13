@@ -944,6 +944,23 @@ describe("Scheduler: Reminders, Planner & Executor (Miniflare D1)", () => {
     expect(satReminders.some((a) => a.dedupKey === "brief:morning:1405/09/28")).toBe(false);
   });
 
+  it("consumes a due manual Pooya request once in DIRECT and respects an open circuit", async () => {
+    const nowMs = tehranMs(2026, 12, 14, 13, 0);
+    const key = "manual:pooya_schedule";
+    await repo.upsertJob({ jobKey: key, module: "pooya_schedule", targetId: null, nextRunAt: nowMs,
+      lastRunAt: null, lastStatus: "queued_manual", consecutiveFailures: 0 });
+    const jobs = async (time: number) => (await planDuePortalJobs(repo, snapshots, time))
+      .filter(job => job.jobKey === key);
+    expect(await jobs(nowMs - 1)).toHaveLength(0);
+    await repo.updateSettings({ circuitState: "OPEN" });
+    expect(await jobs(nowMs)).toHaveLength(0);
+    expect(await planDuePortalJobs(repo, snapshots, nowMs, { forceModule: "pooya_schedule" })).toEqual([]);
+    await repo.updateSettings({ circuitState: "CLOSED" });
+    expect(await jobs(nowMs)).toHaveLength(1);
+    await repo.markJobResult(key, "pooya_schedule", null, nowMs, "NETWORK", true, nowMs);
+    expect(await jobs(nowMs + 1)).toHaveLength(0);
+  });
+
   it("13. preserves per-scope lastOkAt for untouched and AUTH_FAILED scopes in executeDirectTick", async () => {
     const encKey = makeBase64Key(0x66);
     const t0 = tehranMs(2026, 12, 14, 9, 0);

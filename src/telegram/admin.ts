@@ -11,7 +11,7 @@ import { resolveCurrentParity } from "../scheduler/reminders";
 import type { BotSettings, ModuleName, SessionScope } from "../types/domain";
 import type { InlineKeyboardButton, InlineKeyboardMarkup, TelegramClient, TelegramUpdate } from "./api";
 import { handleStudentCommand } from "./commands";
-import { formatAdminDashboard, PERSIAN_WEEKDAYS } from "./formatters";
+import { formatAdminDashboard, formatConnectionLines, PERSIAN_WEEKDAYS } from "./formatters";
 
 const PENDING_ACTION_TTL_MS = 600_000;
 const VALID_VU_INTERVALS = new Set([10, 15, 30]);
@@ -47,7 +47,7 @@ async function buildAdminDashboardPayload(
     repo.getRecentLogs(50),
   ]);
   const parity = resolveCurrentParity(settings, termState, nowMs);
-  const errorCount = logs.filter((l) => l.level === "error").length;
+  const errorCount = logs.filter((l) => l.level === "error" || l.level === "warn").length;
 
   return formatAdminDashboard({
     settings,
@@ -214,10 +214,12 @@ function renderSchedulesView(settings: BotSettings): { text: string; replyMarkup
 
 async function renderTransportView(
   repo: BotRepository,
+  nowMs: number,
 ): Promise<{ text: string; replyMarkup: InlineKeyboardMarkup }> {
-  const [settings, sessions] = await Promise.all([
+  const [settings, sessions, relay] = await Promise.all([
     repo.getSettings(),
     repo.getSessionStatuses(),
+    repo.getRelayState(),
   ]);
 
   const lines: string[] = [
@@ -225,9 +227,7 @@ async function renderTransportView(
     "",
     `• روش ارتباط فعلی: <code>${escapeTelegramHtml(settings.transportMode)}</code>`,
     `• وضعیت مدارشکن: <b>${settings.circuitState}</b>${settings.circuitReason ? ` (<code>${escapeTelegramHtml(settings.circuitReason)}</code>)` : ""}`,
-    `• نشست پویا: ${sessions.pooya.hasSession ? "✅ ذخیره شده" : "❌ ندارد"}`,
-    `• نشست VU: ${sessions.vu.hasSession ? "✅ ذخیره شده" : "❌ ندارد"}`,
-    `• نشست OAuth: ${sessions.oauth.hasSession ? "✅ ذخیره شده" : "❌ ندارد"}`,
+    ...formatConnectionLines(settings, sessions, relay, nowMs),
   ];
 
   return {
@@ -292,6 +292,7 @@ async function renderLogsView(
 async function renderHealthView(
   repo: BotRepository,
   snapshots: SnapshotRepository,
+  nowMs: number,
 ): Promise<{ text: string; replyMarkup: InlineKeyboardMarkup }> {
   const [settings, sessions, relay, courses, slots, menu, reservations, grades, attendance, jobs] =
     await Promise.all([
@@ -307,17 +308,12 @@ async function renderHealthView(
       repo.listJobs(),
     ]);
 
-  const relayBeat = relay.lastHeartbeatAt
-    ? escapeTelegramHtml(formatJalaliDateTime(relay.lastHeartbeatAt))
-    : "ثبت نشده";
-
   const text = [
     "🩺 <b>وضعیت سلامت سیستم و پایگاه‌داده (D1)</b>",
     "",
     `• وضعیت ربات: <b>${escapeTelegramHtml(settings.botState)}</b> | ارتباط: <code>${escapeTelegramHtml(settings.transportMode)}</code>`,
     `• مدارشکن: <b>${escapeTelegramHtml(settings.circuitState)}</b> (خطای احراز: ${settings.consecutiveAuthFailures}، خطای ساختار: ${settings.consecutiveParseMismatches})`,
-    `• رله کششی: <code>${escapeTelegramHtml(relay.status)}</code> (آخرین پالس: ${relayBeat})`,
-    `• نشست‌ها: pooya=${sessions.pooya.hasSession ? "✅" : "❌"} | vu=${sessions.vu.hasSession ? "✅" : "❌"} | oauth=${sessions.oauth.hasSession ? "✅" : "❌"}`,
+    ...formatConnectionLines(settings, sessions, relay, nowMs),
     "",
     "<b>📦 آمار رکوردهای D1:</b>",
     `• درس‌های VU: <b>${courses.length}</b>`,
@@ -367,6 +363,10 @@ async function handleManualSyncCallback(
   fetchImpl?: typeof fetch,
 ): Promise<boolean> {
   const settings = await repo.getSettings();
+  if (settings.circuitState === "OPEN") {
+    await tg.answerCallbackQuery(callbackId, "مدارشکن باز است. ابتدا علت توقف را در بخش ارتباط بررسی کنید.");
+    return true;
+  }
   const courses = target === "vu" ? await snapshots.listVuCourses(false) : [];
 
   let forceModule: PlannedJobModule | null = null;
@@ -473,11 +473,17 @@ async function handleManualSyncCallback(
       },
     });
 
+    const failed = summary.failureCodes.length;
+    const succeeded = summary.jobsExecuted - failed;
+    const badge = !summary.jobsExecuted ? "⏸️" : !failed ? "✅" : succeeded ? "⚠️" : "❌";
     await editAdminPanel(tg, chatId, messageId, {
       text: [
-        `✅ <b>نتیجه همگام‌سازی مستقیم (${escapeTelegramHtml(targetLabel)})</b>`,
+        `${badge} <b>نتیجه همگام‌سازی مستقیم (${escapeTelegramHtml(targetLabel)})</b>`,
         `• وظایف برنامه‌ریزی‌شده: <b>${summary.jobsPlanned}</b>`,
         `• وظایف اجراشده: <b>${summary.jobsExecuted}</b>`,
+        `• موفق: <b>${succeeded}</b> | ناموفق: <b>${failed}</b>`,
+        failed ? `• خطا: <code>${summary.failureCodes.join(", ")}</code>` : "",
+        !summary.jobsExecuted ? "هیچ عملیاتی انجام نشد. وضعیت ربات و همگام‌سازی جاری را بررسی کنید." : "",
         `• اعلان‌های ارسال‌شده: <b>${summary.alertsEmitted}</b>`,
         summary.circuitOpened ? "🚨 <b>توجه: مدارشکن در حین اجرا باز (OPEN) شد.</b>" : "",
       ]
@@ -780,7 +786,7 @@ export async function handleAdminCallback(
   }
 
   if (data === "adm:transport") {
-    await editAdminPanel(tg, chatId, messageId, await renderTransportView(repo));
+    await editAdminPanel(tg, chatId, messageId, await renderTransportView(repo, nowMs));
     await tg.answerCallbackQuery(callbackId);
     return true;
   }
@@ -793,14 +799,14 @@ export async function handleAdminCallback(
     }
     await repo.updateSettings({ transportMode: mode }, nowMs);
     await repo.appendLog("info", "admin", `Transport mode switched to ${mode}`, undefined, nowMs);
-    await editAdminPanel(tg, chatId, messageId, await renderTransportView(repo));
+    await editAdminPanel(tg, chatId, messageId, await renderTransportView(repo, nowMs));
     await tg.answerCallbackQuery(callbackId, `حالت ارتباط روی ${mode} قرار گرفت`);
     return true;
   }
 
   if (data === "adm:cb_reset") {
     await new CircuitBreaker(repo).reset(nowMs);
-    await editAdminPanel(tg, chatId, messageId, await renderTransportView(repo));
+    await editAdminPanel(tg, chatId, messageId, await renderTransportView(repo, nowMs));
     await tg.answerCallbackQuery(callbackId, "مدارشکن ریست شد");
     return true;
   }
@@ -808,7 +814,7 @@ export async function handleAdminCallback(
   if (data === "adm:session_clear") {
     await repo.clearSession();
     await repo.appendLog("info", "admin", "All encrypted sessions cleared", undefined, nowMs);
-    await editAdminPanel(tg, chatId, messageId, await renderTransportView(repo));
+    await editAdminPanel(tg, chatId, messageId, await renderTransportView(repo, nowMs));
     await tg.answerCallbackQuery(callbackId, "تمام نشست‌ها پاک شدند");
     return true;
   }
@@ -854,7 +860,7 @@ export async function handleAdminCallback(
   }
 
   if (data === "adm:health") {
-    await editAdminPanel(tg, chatId, messageId, await renderHealthView(repo, snapshots));
+    await editAdminPanel(tg, chatId, messageId, await renderHealthView(repo, snapshots, nowMs));
     await tg.answerCallbackQuery(callbackId);
     return true;
   }
@@ -1047,7 +1053,7 @@ export async function handlePendingAdminInput(
         return true;
       }
 
-      await repo.saveEncryptedSession(scope, cookies, env.SESSION_ENC_KEY, nowMs, nowMs);
+      await repo.saveEncryptedSession(scope, cookies, env.SESSION_ENC_KEY, nowMs, null);
       await repo.updateSettings({ adminPendingAction: null }, nowMs);
       await repo.appendLog(
         "info",

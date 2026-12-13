@@ -12,6 +12,10 @@ export default defineConfig(async () => {
     plugins: [
       cloudflareTest({
         wrangler: { configPath: "./wrangler.jsonc" },
+        // Exercise workerd's native fetch without contacting the university.
+        miniflare: {
+          outboundService: (request) => new Response(new URL(request.url).hostname),
+        },
       }),
     ],
     define: {

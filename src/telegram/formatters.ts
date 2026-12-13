@@ -498,9 +498,29 @@ function formatSessionLine(
   if (!status.hasSession) {
     return `• <code>${scope}</code>: ❌ بدون نشست`;
   }
-  const ts = status.lastOkAt ?? status.updatedAt;
-  const tsText = ts ? ` (${escapeTelegramHtml(formatJalaliDateTime(ts))})` : "";
-  return `• <code>${scope}</code>: ✅ فعال${tsText}`;
+  if (status.lastOkAt === null) return `• <code>${scope}</code>: ذخیره شده، تأیید نشده`;
+  return `• <code>${scope}</code>: آخرین تأیید ${escapeTelegramHtml(formatJalaliDateTime(status.lastOkAt))}`;
+}
+
+export function formatConnectionLines(
+  settings: BotSettings,
+  sessions: Record<SessionScope, { hasSession: boolean; lastOkAt: number | null; updatedAt: number | null }>,
+  relay: RelayState,
+  nowMs: number,
+): string[] {
+  if (settings.transportMode === "PULL_RELAY") {
+    const last = relay.lastHeartbeatAt;
+    const status = last === null
+      ? "⚠️ رله هنوز متصل نشده است. همگام‌سازی در انتظار دستگاه شماست."
+      : `• رله: ${nowMs - last > settings.relayOfflineAlertHours * HOUR_MS ? "آفلاین" : "آخرین ارتباط"} (${escapeTelegramHtml(formatJalaliDateTime(last))})`;
+    return [status, "نشست‌های دانشگاه روی دستگاه رله نگهداری می‌شوند."];
+  }
+  return [
+    "<b>🔐 وضعیت نشست‌ها (Sessions):</b>",
+    formatSessionLine("pooya", sessions.pooya),
+    formatSessionLine("vu", sessions.vu),
+    formatSessionLine("oauth", sessions.oauth),
+  ];
 }
 
 /**
@@ -524,9 +544,6 @@ export function formatAdminDashboard(params: {
     settings.quietHoursStart && settings.quietHoursEnd
       ? `${escapeTelegramHtml(settings.quietHoursStart)} تا ${escapeTelegramHtml(settings.quietHoursEnd)}`
       : "خاموش";
-  const relayHeartbeat = relay.lastHeartbeatAt
-    ? escapeTelegramHtml(formatJalaliDateTime(relay.lastHeartbeatAt))
-    : "ثبت نشده";
 
   const lines: string[] = [
     "⚙️ <b>پنل مدیریت ربات دانشگاه فردوسی</b>",
@@ -545,13 +562,9 @@ export function formatAdminDashboard(params: {
     `• حالت امتحان: <b>${examLabel}</b>`,
     `• هفته تحصیلی: <b>${escapeTelegramHtml(formatParityLabel(parity))}</b>${paritySuffix}`,
     `• ساعات سکوت: <code>${quietText}</code>`,
-    `• وضعیت رله: <code>${escapeTelegramHtml(relay.status)}</code> (آخرین پالس: ${relayHeartbeat})`,
     `• تعداد خطاهای اخیر: <b>${errorCount}</b>`,
     "",
-    "<b>🔐 وضعیت نشست‌ها (Sessions):</b>",
-    formatSessionLine("pooya", sessions.pooya),
-    formatSessionLine("vu", sessions.vu),
-    formatSessionLine("oauth", sessions.oauth),
+    ...formatConnectionLines(settings, sessions, relay, nowMs),
   );
 
   const replyMarkup: InlineKeyboardMarkup = {

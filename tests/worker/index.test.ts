@@ -583,6 +583,18 @@ describe("Worker Entrypoint, Security Middleware & Pull-Relay API (Miniflare D1)
     expect(mock.telegramCalls).toHaveLength(1);
   });
 
+  it("warns once after the grace period when relay never connected", async () => {
+    const start = tehranMs(2026, 12, 14, 8, 0);
+    await repo.updateSettings({ transportMode: "PULL_RELAY" }, start);
+    const mock = createMockFetch();
+    const tick = (hours: number) => runScheduledTick(mockEnv, {
+      nowMs: start + hours * HOUR_MS, fetchImpl: mock.fetchImpl,
+    });
+    expect((await tick(1)).relayOfflineNotified).toBe(false);
+    expect((await tick(7)).relayOfflineNotified).toBe(true);
+    expect((await tick(8)).relayOfflineNotified).toBe(false);
+  });
+
   it("7. runScheduledTick in PULL_RELAY sends reminders, notifies ONCE when relay offline > 6h without tripping CircuitBreaker", async () => {
     const nowMs = tehranMs(2026, 12, 14, 12, 0);
     const mock = createMockFetch();
