@@ -814,4 +814,349 @@ describe("Scheduler: Reminders, Planner & Executor (Miniflare D1)", () => {
     expect(items).toHaveLength(1);
     expect(items[0]?.submissionStatus).toBe("new");
   });
+
+  it("11. enforces anti-ban cooldowns for empty vu_courses_sync and failed vu_course retries", async () => {
+    const t0 = tehranMs(2026, 12, 14, 10, 0);
+    await repo.updateSettings({ vuIntervalMinutes: 15 }, t0);
+
+    // Empty vu_courses: initial run schedules vu:courses_sync immediately
+    const initialJobs = await planDuePortalJobs(repo, snapshots, t0);
+    expect(initialJobs.some((j) => j.jobKey === "vu:courses_sync")).toBe(true);
+
+    // After a run returning 0 courses (or failing), 5 min later must NOT loop immediately
+    await repo.markJobResult("vu:courses_sync", "vu_courses_sync", null, t0 + 15 * MIN_MS, "ok", false, t0);
+    const after5Min = await planDuePortalJobs(repo, snapshots, t0 + 5 * MIN_MS);
+    expect(after5Min.some((j) => j.jobKey === "vu:courses_sync")).toBe(false);
+
+    // After vuIntervalMs (15 min) elapses, vu:courses_sync is scheduled again
+    const after15Min = await planDuePortalJobs(repo, snapshots, t0 + 15 * MIN_MS);
+    expect(after15Min.some((j) => j.jobKey === "vu:courses_sync")).toBe(true);
+
+    // Add a VU course with lastCheckedAt=null; simulate a failed vu_course attempt
+    await snapshots.upsertVuCourse({
+      courseId: "c-fail",
+      url: "https://vu.um.ac.ir/course/view.php?id=c-fail",
+      title: "درس خطادار",
+      isMuted: false,
+      initialized: false,
+      lastCheckedAt: null,
+    });
+    const tFail = t0 + 20 * MIN_MS;
+    await repo.markJobResult("vu:course:c-fail", "vu_course", "c-fail", tFail + 15 * MIN_MS, "NETWORK", true, tFail);
+
+    // 5 min after failure -> suppressed by job lastRunAt cooldown even though course.lastCheckedAt is null
+    const courseCooldownJobs = await planDuePortalJobs(repo, snapshots, tFail + 5 * MIN_MS);
+    expect(courseCooldownJobs.some((j) => j.jobKey === "vu:course:c-fail")).toBe(false);
+
+    // 15 min after failure -> eligible again
+    const courseRetryJobs = await planDuePortalJobs(repo, snapshots, tFail + 15 * MIN_MS);
+    expect(courseRetryJobs.some((j) => j.jobKey === "vu:course:c-fail")).toBe(true);
+  });
+
+  it("12. removes canceled future Pooya food reservations from D1 so Wednesday unreserved reminder and morning briefing stay accurate", async () => {
+    // Wednesday 2026-12-16 (1405/09/25); next week is Saturday 1405/09/28 .. Friday 1405/10/04
+    const wed1000 = tehranMs(2026, 12, 16, 10, 0);
+    const sat0750 = tehranMs(2026, 12, 19, 7, 50);
+
+    // Seed a past reservation (< today) that must stay intact and a next-week menu
+    await snapshots.upsertFoodReservations([
+      {
+        jalaliDate: "1405/09/20",
+        selfName: "سلف یاس",
+        mealType: "ناهار",
+        foodName: "غذای گذشته",
+        status: "رزرو شده",
+        updatedAt: wed1000 - 5 * 86_400_000,
+      },
+    ]);
+
+    const menu: FoodMenuDay[] = [
+      {
+        jalaliDate: "1405/09/28",
+        dayName: "شنبه",
+        selfName: "سلف یاس",
+        mealType: "ناهار",
+        items: [{ name: "قورمه‌سبزی" }],
+        updatedAt: wed1000,
+      },
+    ];
+
+    // Step 1: Student reserves Saturday 1405/09/28
+    await ingestRelaySnapshot(
+      repo,
+      snapshots,
+      {
+        jobKey: "pooya:window:morning",
+        module: "pooya_food",
+        ok: true,
+        fetchedAt: wed1000,
+        data: {
+          menu,
+          reservations: [
+            {
+              jalaliDate: "1405/09/28",
+              selfName: "سلف یاس",
+              mealType: "ناهار",
+              foodName: "قورمه‌سبزی",
+              status: "رزرو شده",
+              updatedAt: wed1000,
+            },
+          ],
+        },
+      },
+      wed1000,
+    );
+    expect(await snapshots.getFoodReservationByDate("1405/09/28")).not.toBeNull();
+
+    // Step 2: Student cancels 1405/09/28 -> next Pooya sync returns empty reservations list
+    const wed1800 = tehranMs(2026, 12, 16, 18, 0);
+    await ingestRelaySnapshot(
+      repo,
+      snapshots,
+      {
+        jobKey: "pooya:window:evening",
+        module: "pooya_food",
+        ok: true,
+        fetchedAt: wed1800,
+        data: {
+          menu,
+          reservations: [],
+        },
+      },
+      wed1800,
+    );
+
+    // Canceled future reservation removed while historical past reservation preserved
+    expect(await snapshots.getFoodReservationByDate("1405/09/28")).toBeNull();
+    expect(await snapshots.getFoodReservationByDate("1405/09/20")).not.toBeNull();
+
+    // Wednesday 20:05 unreserved reminder now flags Saturday 1405/09/28
+    const wed2005 = tehranMs(2026, 12, 16, 20, 5);
+    const wedReminders = await collectDueReminders(repo, snapshots, wed2005);
+    const unreservedAlert = wedReminders.find(
+      (a) => a.dedupKey === "pooya:food:wed_unreserved:1405/09/28",
+    );
+    expect(unreservedAlert).toBeDefined();
+    expect(unreservedAlert?.text).toContain("قورمه‌سبزی");
+
+    // Saturday 07:50 morning briefing must NOT treat 1405/09/28 as reserved
+    const satReminders = await collectDueReminders(repo, snapshots, sat0750);
+    expect(satReminders.some((a) => a.dedupKey === "brief:morning:1405/09/28")).toBe(false);
+  });
+
+  it("13. preserves per-scope lastOkAt for untouched and AUTH_FAILED scopes in executeDirectTick", async () => {
+    const encKey = makeBase64Key(0x66);
+    const t0 = tehranMs(2026, 12, 14, 9, 0);
+    const t1 = tehranMs(2026, 12, 14, 10, 0);
+    const t2 = tehranMs(2026, 12, 14, 11, 0);
+
+    await repo.saveEncryptedSession(
+      "pooya",
+      [{ name: "PHPSESSID", value: "p1", domain: "pooya.um.ac.ir", path: "/", expiresAt: t2 + HOUR_MS }],
+      encKey,
+      t0,
+      t0,
+    );
+    await repo.saveEncryptedSession(
+      "vu",
+      [{ name: "MoodleSession", value: "v1", domain: "vu.um.ac.ir", path: "/", expiresAt: t2 + HOUR_MS }],
+      encKey,
+      t0,
+      t0,
+    );
+    await repo.saveEncryptedSession(
+      "oauth",
+      [{ name: "UM_SSO", value: "o1", domain: "oauth.um.ac.ir", path: "/", expiresAt: t2 + HOUR_MS }],
+      encKey,
+      t0,
+      t0,
+    );
+
+    const mockEnv = {
+      DB: env.DB,
+      DEFAULT_TIMEZONE: "Asia/Tehran" as const,
+      DEFAULT_TRANSPORT_MODE: "DIRECT" as const,
+      TG_BOT_TOKEN: "123:tok",
+      TG_WEBHOOK_SECRET: "wh-sec",
+      ALLOWED_CHAT_ID: "12345",
+      UM_USERNAME: "student1",
+      UM_PASSWORD: "secret",
+      SESSION_ENC_KEY: encKey,
+      RELAY_AUTH_SECRET: "relay-secret",
+    };
+
+    // Tick 1: Pooya grades succeeds while VU is untouched
+    const okPooyaFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("PuyaMainFrame2.php")) {
+        return new Response("<html><body>سال تحصیلی 1405-1406 نیمسال اول هفته زوج</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      if (url.includes("GradeItems.php")) {
+        return new Response(
+          `<html><body><table>
+            <tr><th>درس</th><th>استاد</th><th>عنوان</th><th>دسته</th><th>بارم</th><th>نمره</th></tr>
+            <tr><td>الگوریتم</td><td>دکتر علوی</td><td>کوییز ۱</td><td>کوییز</td><td>5</td><td>5</td></tr>
+          </table></body></html>`,
+          { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const res1 = await executeDirectTick({
+      env: mockEnv,
+      repo,
+      snapshots,
+      nowMs: t1,
+      fetchImpl: okPooyaFetch,
+      forceModule: "pooya_grades",
+      sendAlert: async () => {},
+    });
+    expect(res1.circuitOpened).toBe(false);
+
+    const statusesAfterOk = await repo.getSessionStatuses();
+    expect(statusesAfterOk.pooya.lastOkAt).toBe(t1);
+    expect(statusesAfterOk.oauth.lastOkAt).toBe(t1);
+    expect(statusesAfterOk.vu.lastOkAt).toBe(t0);
+
+    // Tick 2: Pooya fails with AUTH_FAILED (401) -> neither pooya, oauth, nor vu lastOkAt is bumped to t2
+    const authFailFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("PuyaMainFrame2.php")) {
+        return new Response("<html><body>سال تحصیلی 1405-1406 نیمسال اول هفته زوج</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      if (url.includes("GradeItems.php")) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const res2 = await executeDirectTick({
+      env: mockEnv,
+      repo,
+      snapshots,
+      nowMs: t2,
+      fetchImpl: authFailFetch,
+      forceModule: "pooya_grades",
+      sendAlert: async () => {},
+    });
+    expect(res2.circuitOpened).toBe(true);
+
+    const statusesAfterFail = await repo.getSessionStatuses();
+    expect(statusesAfterFail.pooya.lastOkAt).toBe(t1);
+    expect(statusesAfterFail.oauth.lastOkAt).toBe(t1);
+    expect(statusesAfterFail.vu.lastOkAt).toBe(t0);
+  });
+
+  it("14. manual pooya_schedule sync populates pooya_term_state with zero extra requests, and repeat room/endTime edits generate distinct schedule dedupKeys", async () => {
+    const nowMs = tehranMs(2026, 12, 14, 14, 0);
+    const encKey = makeBase64Key(0x71);
+    const requestedUrls: string[] = [];
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      if (url.includes("PuyaMainFrame2.php")) {
+        return new Response(
+          "<html><body>سال تحصیلی ۱۴۰۵-۱۴۰۴ نیمسال اول (هفته زوج)</body></html>",
+          { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+      if (url.includes("ShowStSchedule.php")) {
+        return new Response(
+          `<html><body><table>
+            <tr><th>روز</th><th>8</th><th>9</th><th>10</th></tr>
+            <tr>
+              <td>شنبه</td>
+              <td colspan="2"><a onclick="ShowCourseSyllabus('101','1')">الگوریتم (101), کلاس 204, (دکتر علوی)</a></td>
+              <td></td>
+            </tr>
+          </table></body></html>`,
+          { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const summary = await executeDirectTick({
+      env: {
+        DB: env.DB,
+        DEFAULT_TIMEZONE: "Asia/Tehran",
+        DEFAULT_TRANSPORT_MODE: "DIRECT",
+        TG_BOT_TOKEN: "123:tok",
+        TG_WEBHOOK_SECRET: "wh-sec",
+        ALLOWED_CHAT_ID: "12345",
+        UM_USERNAME: "student1",
+        UM_PASSWORD: "secret",
+        SESSION_ENC_KEY: encKey,
+        RELAY_AUTH_SECRET: "relay-secret",
+      },
+      repo,
+      snapshots,
+      nowMs,
+      fetchImpl: mockFetch,
+      forceModule: "pooya_schedule",
+      sendAlert: async () => {},
+    });
+
+    expect(summary.jobsExecuted).toBe(1);
+    expect(requestedUrls).toEqual([
+      "https://pooya.um.ac.ir/gateway/PuyaMainFrame2.php",
+      "https://pooya.um.ac.ir/educ/educfac/ShowStSchedule.php",
+    ]);
+
+    const termState = await snapshots.getPooyaTermState();
+    expect(termState).not.toBeNull();
+    expect(termState?.currentParity).toBe("even");
+    expect((await snapshots.listPooyaSchedule()).length).toBe(1);
+
+    // Repeat room / endTime edits on the SAME slot id must produce distinct dedupKeys
+    const baseSlot: ScheduleSlot = {
+      id: "101_0_08:00_all",
+      pooyaKey: "101",
+      courseName: "الگوریتم",
+      dayOfWeek: 0,
+      startTime: "08:00",
+      endTime: "10:00",
+      room: "204",
+      locationFull: null,
+      weekType: "all",
+      teacher: "دکتر علوی",
+    };
+
+    const edit1 = await ingestRelaySnapshot(
+      repo,
+      snapshots,
+      {
+        jobKey: "manual:pooya_schedule",
+        module: "pooya_schedule",
+        ok: true,
+        fetchedAt: nowMs + 10_000,
+        data: [{ ...baseSlot, room: "305" }],
+      },
+      nowMs + 10_000,
+    );
+    const edit2 = await ingestRelaySnapshot(
+      repo,
+      snapshots,
+      {
+        jobKey: "manual:pooya_schedule",
+        module: "pooya_schedule",
+        ok: true,
+        fetchedAt: nowMs + 20_000,
+        data: [{ ...baseSlot, room: "305", endTime: "11:00" }],
+      },
+      nowMs + 20_000,
+    );
+
+    expect(edit1.alerts).toHaveLength(1);
+    expect(edit2.alerts).toHaveLength(1);
+    expect(edit1.alerts[0]!.dedupKey).not.toBe(edit2.alerts[0]!.dedupKey);
+  });
 });

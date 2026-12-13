@@ -309,8 +309,11 @@ export async function planDuePortalJobs(
     const coursesSyncJob = jobsByKey.get("vu:courses_sync");
 
     if (
-      allVuCourses.length === 0 ||
-      hasElapsed(coursesSyncJob?.lastRunAt, VU_COURSES_SYNC_INTERVAL_MS, nowMs)
+      hasElapsed(
+        coursesSyncJob?.lastRunAt,
+        allVuCourses.length === 0 ? vuIntervalMs : VU_COURSES_SYNC_INTERVAL_MS,
+        nowMs,
+      )
     ) {
       planned.push({
         jobKey: "vu:courses_sync",
@@ -331,7 +334,14 @@ export async function planDuePortalJobs(
     }
 
     const dueCourses = allVuCourses
-      .filter((course) => !course.isMuted && hasElapsed(course.lastCheckedAt, vuIntervalMs, nowMs))
+      .filter((course) => {
+        if (course.isMuted) return false;
+        const lastAttemptAt = Math.max(
+          course.lastCheckedAt ?? 0,
+          jobsByKey.get(`vu:course:${course.courseId}`)?.lastRunAt ?? 0,
+        );
+        return lastAttemptAt === 0 || nowMs - lastAttemptAt >= vuIntervalMs;
+      })
       .sort(
         (a, b) =>
           (a.lastCheckedAt ?? 0) - (b.lastCheckedAt ?? 0) ||

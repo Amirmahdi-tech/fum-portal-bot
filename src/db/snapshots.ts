@@ -533,6 +533,41 @@ export class SnapshotRepository {
     await this.db.batch(statements);
   }
 
+  async replaceFoodReservationsFrom(
+    fromJalaliDate: string,
+    days: FoodReservationDay[],
+  ): Promise<void> {
+    const deleteStmt = this.db
+      .prepare("DELETE FROM pooya_food_reservations WHERE jalali_date >= ?")
+      .bind(fromJalaliDate);
+
+    const upsertStmts = days.map((day) =>
+      this.db
+        .prepare(
+          `INSERT INTO pooya_food_reservations (
+             jalali_date, self_name, meal_type, food_name, status, updated_at
+           )
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(jalali_date) DO UPDATE SET
+             self_name = excluded.self_name,
+             meal_type = excluded.meal_type,
+             food_name = excluded.food_name,
+             status = excluded.status,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(
+          day.jalaliDate,
+          day.selfName,
+          day.mealType,
+          day.foodName,
+          day.status,
+          day.updatedAt,
+        ),
+    );
+
+    await this.db.batch([deleteStmt, ...upsertStmts]);
+  }
+
   async listPooyaGrades(): Promise<PooyaGradeItem[]> {
     const res = await this.db
       .prepare(

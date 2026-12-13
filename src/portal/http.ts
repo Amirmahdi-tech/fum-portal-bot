@@ -236,7 +236,15 @@ export class PortalHttpClient {
             );
           }
 
-          const nextUrl = new URL(location, currentUrl).toString();
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(location, currentUrl).toString();
+          } catch {
+            throw new PortalError("NETWORK", "Invalid redirect Location header", {
+              statusCode: response.status,
+              url: currentUrl,
+            });
+          }
           currentReferer = currentUrl;
           currentUrl = nextUrl;
 

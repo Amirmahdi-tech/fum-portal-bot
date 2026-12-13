@@ -230,3 +230,36 @@ export function splitTelegramMessage(text: string, maxLen = 4096): string[] {
 
   return chunks;
 }
+
+/**
+ * Redacts sensitive HTTP headers (full header line), Telegram bot tokens,
+ * Moodle `sesskey` parameters, credential key/value pairs, and explicit literal
+ * secrets before logging or surfacing error messages.
+ */
+export function sanitizeErrorMessage(
+  raw: string,
+  extraSecrets?: Array<string | null | undefined>,
+): string {
+  let out = raw
+    .replace(
+      /\b(cookie|set-cookie|authorization|x-relay-signature|x-telegram-bot-api-secret-token|x-spike-secret)\s*:\s*[^\r\n]+/gi,
+      "$1: [REDACTED]",
+    )
+    .replace(/\bbot\d+:[A-Za-z0-9_-]+/gi, "bot[REDACTED]")
+    .replace(/([?&]sesskey=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(
+      /(password|passwd|\bpass|token|secret|sesskey)\s*[=:]\s*(?!\[REDACTED\])[^\s&;,\r\n]+/gi,
+      "$1=[REDACTED]",
+    );
+
+  if (extraSecrets && extraSecrets.length > 0) {
+    const normalized = extraSecrets
+      .filter((s): s is string => typeof s === "string" && s.length >= 3)
+      .sort((a, b) => b.length - a.length);
+    for (const secret of normalized) {
+      out = out.split(secret).join("[REDACTED]");
+    }
+  }
+
+  return out;
+}

@@ -4,6 +4,7 @@ import {
   decodeBody,
   escapeTelegramHtml,
   normalizeFa,
+  sanitizeErrorMessage,
   splitTelegramMessage,
   toEnglishDigits,
 } from "../../src/lib/text";
@@ -159,5 +160,58 @@ describe("Telegram HTML escaping & message chunking", () => {
     expect(splitTelegramMessage("سلام")).toEqual(["سلام"]);
     expect(splitTelegramMessage("")).toEqual([]);
     expect(() => splitTelegramMessage("abc", 0)).toThrow();
+  });
+});
+
+describe("sanitizeErrorMessage", () => {
+  it("redacts full multi-cookie headers, auth/secret headers, Telegram bot tokens, sesskey, credentials, and extraSecrets", () => {
+    const multiCookie = "Request failed\nCookie: A=1; MoodleSession=SECRET; PHPSESSID=XYZ\nnext line";
+    const redactedCookie = sanitizeErrorMessage(multiCookie);
+    expect(redactedCookie).toBe("Request failed\nCookie: [REDACTED]\nnext line");
+    expect(redactedCookie).not.toContain("MoodleSession");
+    expect(redactedCookie).not.toContain("SECRET");
+    expect(redactedCookie).not.toContain("PHPSESSID");
+    expect(redactedCookie).not.toContain("XYZ");
+
+    const headersAndTokens = [
+      "Set-Cookie: UM_SSO=tok1; Path=/; HttpOnly",
+      "Authorization: Bearer eyJhbGciOi.secret.sig",
+      "X-Relay-Signature: deadbeef1234",
+      "X-Telegram-Bot-Api-Secret-Token: tg-wh-sec",
+      "X-Spike-Secret: spike-sec",
+      "POST https://api.telegram.org/bot123456:ABC_SECRET-99/sendMessage failed",
+      "GET https://vu.um.ac.ir/lib/ajax/service.php?sesskey=sk_live_777&info=test",
+      "password=MyPass!1 token: tok_val_2, secret=sec_val_3",
+      "leaked literal EXPLICIT_KEY_999",
+    ].join("\n");
+
+    const sanitized = sanitizeErrorMessage(headersAndTokens, ["EXPLICIT_KEY_999", null, undefined]);
+    expect(sanitized).toContain("Set-Cookie: [REDACTED]");
+    expect(sanitized).toContain("Authorization: [REDACTED]");
+    expect(sanitized).toContain("X-Relay-Signature: [REDACTED]");
+    expect(sanitized).toContain("X-Telegram-Bot-Api-Secret-Token: [REDACTED]");
+    expect(sanitized).toContain("X-Spike-Secret: [REDACTED]");
+    expect(sanitized).toContain("https://api.telegram.org/bot[REDACTED]/sendMessage");
+    expect(sanitized).toContain("?sesskey=[REDACTED]&info=test");
+    expect(sanitized).toContain("password=[REDACTED]");
+    expect(sanitized).toContain("token=[REDACTED]");
+    expect(sanitized).toContain("secret=[REDACTED]");
+    expect(sanitized).toContain("leaked literal [REDACTED]");
+
+    for (const leaked of [
+      "tok1",
+      "eyJhbGciOi",
+      "deadbeef1234",
+      "tg-wh-sec",
+      "spike-sec",
+      "123456:ABC_SECRET-99",
+      "sk_live_777",
+      "MyPass!1",
+      "tok_val_2",
+      "sec_val_3",
+      "EXPLICIT_KEY_999",
+    ]) {
+      expect(sanitized).not.toContain(leaked);
+    }
   });
 });

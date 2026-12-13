@@ -17,6 +17,7 @@ export const TARGET_MEAL_TYPE = "ناهار";
 
 const YAS_SELF_RE = /یاس/;
 const LUNCH_MEAL_RE = /ناهار|نهار|lunch/i;
+const NON_LUNCH_MEAL_RE = /صبحانه|شام|breakfast|dinner/i;
 const CANCELLED_STATUS_RE =
   /لغو|حذف|باطل|ابطال|کنسل|نشده|ندارد|خالی|عدم|cancel|deleted|rejected|unreserved|none/i;
 const EMPTY_VALUE_RE = /^(?:[-—–]+|ندارد|تعطیل|خالی)$/;
@@ -365,6 +366,7 @@ interface MenuEntryInput {
   jalaliDate: string;
   dayName: string | null;
   mealRaw: string | null;
+  hasMealInfo: boolean;
   selfRaw: string | null;
   hasSelfInfo: boolean;
   foodName: string;
@@ -379,7 +381,11 @@ function buildFoodMenuDays(entries: readonly MenuEntryInput[], nowMs: number): F
   >();
 
   for (const entry of entries) {
-    if (!isLunchMeal(entry.mealRaw)) continue;
+    if (entry.hasMealInfo) {
+      if (!isLunchMeal(entry.mealRaw)) continue;
+    } else if (NON_LUNCH_MEAL_RE.test(entry.foodName)) {
+      continue;
+    }
     if (entry.hasSelfInfo && !isYasSelf(entry.selfRaw)) continue;
     if (!entry.foodName || EMPTY_VALUE_RE.test(entry.foodName)) continue;
 
@@ -470,6 +476,7 @@ function parseFoodMenuJson(raw: string, nowMs: number): FoodMenuDay[] {
           jalaliDate,
           dayName,
           mealRaw,
+          hasMealInfo: true,
           selfRaw,
           hasSelfInfo: selfRaw !== null,
           foodName,
@@ -488,6 +495,7 @@ function parseFoodMenuJson(raw: string, nowMs: number): FoodMenuDay[] {
       jalaliDate,
       dayName,
       mealRaw: dayMeal,
+      hasMealInfo: true,
       selfRaw: daySelf,
       hasSelfInfo: daySelf !== null,
       foodName,
@@ -540,8 +548,8 @@ export function parsePooyaFoodMenu(raw: string, nowMs: number = Date.now()): Foo
     const foodName = optionalField(row[columns.food!]);
     if (!foodName) continue;
 
-    const mealRaw =
-      columns.meal !== undefined ? (row[columns.meal] ?? "") : foodName;
+    const hasMealInfo = columns.meal !== undefined;
+    const mealRaw = hasMealInfo ? (row[columns.meal!] ?? "") : null;
     const selfRaw =
       columns.self !== undefined ? (row[columns.self] ?? "") : null;
 
@@ -549,6 +557,7 @@ export function parsePooyaFoodMenu(raw: string, nowMs: number = Date.now()): Foo
       jalaliDate,
       dayName: columns.dayName !== undefined ? optionalField(row[columns.dayName]) : null,
       mealRaw,
+      hasMealInfo,
       selfRaw,
       hasSelfInfo: columns.self !== undefined,
       foodName,
@@ -676,12 +685,16 @@ export function parsePooyaFoodReservations(
     const foodName = optionalField(row[columns.food!]);
     if (!foodName) continue;
 
-    const mealRaw = columns.meal !== undefined ? (row[columns.meal] ?? "") : foodName;
+    const hasMealColumn = columns.meal !== undefined;
     const selfRaw = columns.self !== undefined ? (row[columns.self] ?? "") : "";
     const hasStatusColumn = columns.status !== undefined;
     const statusRaw = hasStatusColumn ? normalizeCellText(row[columns.status!]) : null;
 
-    if (!isLunchMeal(mealRaw)) continue;
+    if (hasMealColumn) {
+      if (!isLunchMeal(row[columns.meal!] ?? "")) continue;
+    } else if (NON_LUNCH_MEAL_RE.test(foodName)) {
+      continue;
+    }
     if (!isYasSelf(selfRaw)) continue;
     if (!isActiveReservationStatus(statusRaw, hasStatusColumn ? undefined : row.join(" "))) {
       continue;

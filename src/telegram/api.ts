@@ -1,4 +1,4 @@
-import { splitTelegramMessage } from "../lib/text";
+import { sanitizeErrorMessage, splitTelegramMessage } from "../lib/text";
 
 export interface InlineKeyboardButton {
   text: string;
@@ -88,16 +88,26 @@ export class TelegramClient {
     this.fetchImpl = fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
+  private scrubError(raw: string): string {
+    return sanitizeErrorMessage(raw, [this.botToken]);
+  }
+
   private async postMethod<T>(
     method: string,
     payload: Record<string, unknown>,
   ): Promise<{ ok: boolean; status: number; data: TelegramApiResponse<T> | null }> {
     const endpoint = `https://api.telegram.org/bot${this.botToken}/${method}`;
-    const response = await this.fetchImpl(endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    let response: Response;
+    try {
+      response = await this.fetchImpl(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Telegram API ${method} network error: ${this.scrubError(rawMsg)}`);
+    }
 
     let data: TelegramApiResponse<T> | null = null;
     try {
@@ -141,7 +151,7 @@ export class TelegramClient {
 
       const res = await this.postMethod<{ message_id: number }>("sendMessage", payload);
       if (!res.ok) {
-        const desc = res.data?.description ?? `HTTP ${res.status}`;
+        const desc = this.scrubError(res.data?.description ?? `HTTP ${res.status}`);
         throw new Error(`Telegram API sendMessage failed (${res.status}): ${desc}`);
       }
       if (typeof res.data?.result?.message_id === "number") {
@@ -180,7 +190,7 @@ export class TelegramClient {
 
     const res = await this.postMethod<unknown>("editMessageText", payload);
     if (!res.ok) {
-      const desc = res.data?.description ?? `HTTP ${res.status}`;
+      const desc = this.scrubError(res.data?.description ?? `HTTP ${res.status}`);
       const isNotModified =
         (res.status === 400 || res.data?.error_code === 400) &&
         /message is not modified/i.test(desc);
@@ -208,7 +218,7 @@ export class TelegramClient {
 
     const res = await this.postMethod<boolean>("answerCallbackQuery", payload);
     if (!res.ok) {
-      const desc = res.data?.description ?? `HTTP ${res.status}`;
+      const desc = this.scrubError(res.data?.description ?? `HTTP ${res.status}`);
       throw new Error(`Telegram API answerCallbackQuery failed (${res.status}): ${desc}`);
     }
   }

@@ -594,4 +594,48 @@ describe("Telegram bot commands, admin panel & callbacks (Miniflare D1)", () => 
       true,
     );
   });
+
+  it("11. TelegramClient scrubs bot token and cookies from rejected fetchImpl network errors and API descriptions without attaching raw cause", async () => {
+    const secretToken = "123456:ABC_SECRET";
+    const leakyNetworkFetch: typeof fetch = async () => {
+      throw new TypeError(
+        `fetch failed for https://api.telegram.org/bot${secretToken}/sendMessage Cookie: A=1; MoodleSession=SECRET; PHPSESSID=XYZ`,
+      );
+    };
+
+    const client = new TelegramClient(secretToken, leakyNetworkFetch);
+    let caught: unknown;
+    try {
+      await client.sendMessage(777001, "test");
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    const errObj = caught as Error & { cause?: unknown };
+    expect(errObj.message).toContain("Telegram API sendMessage network error");
+    expect(errObj.message).not.toContain(secretToken);
+    expect(errObj.message).not.toContain("MoodleSession");
+    expect(errObj.message).not.toContain("PHPSESSID");
+    expect(errObj.cause).toBeUndefined();
+
+    const leakyDescFetch: typeof fetch = async () =>
+      Response.json(
+        {
+          ok: false,
+          error_code: 401,
+          description: `Unauthorized for bot${secretToken} token=${secretToken}`,
+        },
+        { status: 401 },
+      );
+    const descClient = new TelegramClient(secretToken, leakyDescFetch);
+    let descErrMsg = "";
+    try {
+      await descClient.sendMessage(777001, "test");
+    } catch (err) {
+      descErrMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(descErrMsg).toContain("Telegram API sendMessage failed");
+    expect(descErrMsg).not.toContain(secretToken);
+  });
 });

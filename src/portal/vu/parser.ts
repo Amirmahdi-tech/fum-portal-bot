@@ -647,7 +647,7 @@ function classifySubmission(cell: ParsedCell | undefined): SubmissionStatus {
     return "draft";
   }
   if (
-    /no\s*submission|not\s*submitted|nothing|نشده|نگرفته|ندارد|بدون|هیچ|reopened|بازگشایی/.test(
+    /no\s*submission|no\s*attempt|not\s*submitted|nothing|نشده|نگرفته|ندارد|بدون|هیچ|reopened|بازگشایی/.test(
       normalized,
     )
   ) {

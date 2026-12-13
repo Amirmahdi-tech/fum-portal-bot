@@ -134,4 +134,24 @@ describe("CircuitBreaker (D1)", () => {
     expect(resetSettings.consecutiveAuthFailures).toBe(0);
     expect(resetSettings.consecutiveParseMismatches).toBe(0);
   });
+
+  it("redacts full multi-cookie headers, Telegram bot tokens, and sesskey in circuitReason and logs", async () => {
+    const res = await breaker.recordFailure(
+      "auth",
+      new PortalError(
+        "AUTH_FAILED",
+        "Cookie: A=1; MoodleSession=SECRET_MOODLE; PHPSESSID=XYZ_POOYA\nhttps://api.telegram.org/bot123456:ABC_SECRET/sendMessage?sesskey=sk_999",
+      ),
+      7000,
+    );
+
+    expect(res.opened).toBe(true);
+    const settings = await repo.getSettings();
+    const logsJson = JSON.stringify(await repo.getRecentLogs(5));
+
+    for (const secret of ["SECRET_MOODLE", "XYZ_POOYA", "MoodleSession", "PHPSESSID", "123456:ABC_SECRET", "sk_999"]) {
+      expect(settings.circuitReason).not.toContain(secret);
+      expect(logsJson).not.toContain(secret);
+    }
+  });
 });

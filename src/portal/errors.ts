@@ -1,3 +1,5 @@
+export { sanitizeErrorMessage } from "../lib/text";
+
 export type PortalErrorCode =
   | "FORBIDDEN_WRITE"
   | "CAPTCHA"

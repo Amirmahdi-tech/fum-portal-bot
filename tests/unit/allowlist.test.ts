@@ -3,6 +3,7 @@ import {
   ALLOWED_HOSTS,
   ALLOWED_VU_AJAX_METHODS,
   assertReadOnlyAllowed,
+  buildPooyaCustomReadOnlyRules,
 } from "../../src/portal/allowlist";
 import { PortalError } from "../../src/portal/errors";
 
@@ -255,5 +256,118 @@ describe("assertReadOnlyAllowed", () => {
         validBody,
       ),
     );
+  });
+
+  it("buildPooyaCustomReadOnlyRules allows calibrated Pooya reserve GET path while blocking actions, POST, and unsafe custom URLs", () => {
+    const rules = buildPooyaCustomReadOnlyRules({
+      pooyaFoodMenuUrl: "https://pooya.um.ac.ir/nutrition/CustomFoodMenu.php",
+      pooyaFoodReserveUrl: "https://pooya.um.ac.ir/nutrition/PATH_TO_RESERVES.php",
+      pooyaAttendanceUrl: "https://pooya.um.ac.ir/educ/stu_portal/CustomAttendance.php",
+    });
+
+    expect(rules).toEqual([
+      {
+        host: "pooya.um.ac.ir",
+        method: "GET",
+        pathPrefix: "/nutrition/CustomFoodMenu.php",
+        exactPath: true,
+        allowReadOnlyReservePath: false,
+      },
+      {
+        host: "pooya.um.ac.ir",
+        method: "GET",
+        pathPrefix: "/nutrition/PATH_TO_RESERVES.php",
+        exactPath: true,
+        allowReadOnlyReservePath: true,
+      },
+      {
+        host: "pooya.um.ac.ir",
+        method: "GET",
+        pathPrefix: "/educ/stu_portal/CustomAttendance.php",
+        exactPath: true,
+        allowReadOnlyReservePath: false,
+      },
+    ]);
+
+    // Calibrated reserve URL succeeds on GET / HEAD with benign query params
+    expect(() =>
+      assertReadOnlyAllowed(
+        "GET",
+        "https://pooya.um.ac.ir/nutrition/PATH_TO_RESERVES.php?term=4051",
+        null,
+        rules,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertReadOnlyAllowed(
+        "HEAD",
+        "https://pooya.um.ac.ir/nutrition/PATH_TO_RESERVES.php",
+        null,
+        rules,
+      ),
+    ).not.toThrow();
+
+    // Mutating query actions, POST, and subpath extensions STILL throw FORBIDDEN_WRITE
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed(
+        "GET",
+        "https://pooya.um.ac.ir/nutrition/PATH_TO_RESERVES.php?action=reserve",
+        null,
+        rules,
+      ),
+    );
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed(
+        "GET",
+        "https://pooya.um.ac.ir/nutrition/PATH_TO_RESERVES.php?action=cancel",
+        null,
+        rules,
+      ),
+    );
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed(
+        "POST",
+        "https://pooya.um.ac.ir/nutrition/PATH_TO_RESERVES.php",
+        "food=1",
+        rules,
+      ),
+    );
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed(
+        "GET",
+        "https://pooya.um.ac.ir/nutrition/PATH_TO_RESERVES.php/extra",
+        null,
+        rules,
+      ),
+    );
+
+    // Non-reserve mutating keywords in calibrated reserve path STILL throw FORBIDDEN_WRITE
+    const cancelReserveRules = buildPooyaCustomReadOnlyRules({
+      pooyaFoodReserveUrl: "https://pooya.um.ac.ir/nutrition/cancel_reserve.php",
+    });
+    expectForbiddenWrite(() =>
+      assertReadOnlyAllowed(
+        "GET",
+        "https://pooya.um.ac.ir/nutrition/cancel_reserve.php",
+        null,
+        cancelReserveRules,
+      ),
+    );
+
+    // Non-pooya hosts, non-HTTPS, credentials, and root "/" custom URLs are ignored
+    expect(
+      buildPooyaCustomReadOnlyRules({
+        pooyaFoodMenuUrl: "https://evil.example.com/nutrition/menu.php",
+        pooyaFoodReserveUrl: "https://pooya.um.ac.ir/",
+        pooyaAttendanceUrl: "http://pooya.um.ac.ir/educ/stu_portal/Attendance.php",
+      }),
+    ).toEqual([]);
+    expect(
+      buildPooyaCustomReadOnlyRules({
+        pooyaFoodMenuUrl: "https://user:pass@pooya.um.ac.ir/nutrition/menu.php",
+        pooyaFoodReserveUrl: "https://pooya.um.ac.ir///",
+        pooyaAttendanceUrl: "not-a-url",
+      }),
+    ).toEqual([]);
   });
 });

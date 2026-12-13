@@ -1,8 +1,8 @@
 import type { BotRepository } from "../db/repository";
 import type { SnapshotRepository } from "../db/snapshots";
-import { formatJalaliDateTime } from "../lib/jalali";
+import { formatJalaliDateTime, getTehranParts } from "../lib/jalali";
 import { escapeTelegramHtml } from "../lib/text";
-import type { ExtraReadOnlyRule } from "../portal/allowlist";
+import { buildPooyaCustomReadOnlyRules } from "../portal/allowlist";
 import { hasCaptcha, isOAuthOrLoginPage, UmAuthClient } from "../portal/auth";
 import { CircuitBreaker, type CircuitFailureOutcome, PortalError } from "../portal/circuit-breaker";
 import { CookieJar } from "../portal/cookie-jar";
@@ -92,25 +92,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function buildExtraReadOnlyRules(urls: Array<string | null>): ExtraReadOnlyRule[] {
-  const rules: ExtraReadOnlyRule[] = [];
-  for (const rawUrl of urls) {
-    if (!rawUrl) continue;
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol !== "https:") continue;
-      rules.push({
-        host: parsed.hostname.toLowerCase(),
-        method: "GET",
-        pathPrefix: parsed.pathname || "/",
-      });
-    } catch {
-      // Ignore malformed configured custom URLs
-    }
-  }
-  return rules;
-}
-
 function buildCircuitOpenedAlert(outcome: CircuitFailureOutcome, nowMs: number): PendingAlert {
   return {
     dedupKey: `circuit:open:${nowMs}:${outcome.code}`,
@@ -165,14 +146,19 @@ function assertAuthenticatedPooyaResponse(res: PortalResponse, context: string):
   }
 }
 
+function serializeScheduleSlots(slots: ScheduleSlot[]): string {
+  return slots
+    .map(
+      (s) =>
+        `${s.id}|${s.courseName}|${s.dayOfWeek}|${s.startTime}|${s.endTime}|${s.room ?? ""}|${s.weekType}`,
+    )
+    .sort()
+    .join("\n");
+}
+
 function scheduleChanged(prev: ScheduleSlot[], next: ScheduleSlot[]): boolean {
   if (prev.length !== next.length) return true;
-  const serialize = (slots: ScheduleSlot[]): string =>
-    slots
-      .map((s) => `${s.id}|${s.courseName}|${s.dayOfWeek}|${s.startTime}|${s.endTime}|${s.room ?? ""}|${s.weekType}`)
-      .sort()
-      .join("\n");
-  return serialize(prev) !== serialize(next);
+  return serializeScheduleSlots(prev) !== serializeScheduleSlots(next);
 }
 
 function computeSimpleHash(input: string): string {
@@ -235,7 +221,7 @@ async function applyPooyaScheduleSnapshot(
   }
 
   if (scheduleChanged(prevSlots, slots)) {
-    const hash = computeSimpleHash(JSON.stringify(slots.map((s) => s.id).sort()));
+    const hash = computeSimpleHash(serializeScheduleSlots(slots));
     return [
       {
         dedupKey: `pooya:schedule:updated:${hash}:${slots.length}`,
@@ -305,7 +291,8 @@ async function applyPooyaFoodSnapshot(
 ): Promise<PendingAlert[]> {
   const payload = isRecord(data) ? data : {};
   const menu = Array.isArray(payload.menu) ? (payload.menu as FoodMenuDay[]) : [];
-  const reservations = Array.isArray(payload.reservations)
+  const hasReservationsField = Array.isArray(payload.reservations);
+  const reservations = hasReservationsField
     ? (payload.reservations as FoodReservationDay[])
     : [];
 
@@ -315,7 +302,10 @@ async function applyPooyaFoodSnapshot(
   ]);
 
   await snapshots.upsertFoodMenu(menu);
-  await snapshots.upsertFoodReservations(reservations);
+  if (hasReservationsField) {
+    const todayJalali = getTehranParts(new Date(nowMs)).jalaliDateStr;
+    await snapshots.replaceFoodReservationsFrom(todayJalali, reservations);
+  }
 
   if (!settings.foodInitialized) {
     await repo.updateSettings({ foodInitialized: true }, nowMs);
@@ -802,22 +792,30 @@ async function loadCombinedCookieJar(
   repo: BotRepository,
   encKey: string | undefined,
   nowMs: number,
-): Promise<CookieJar> {
+): Promise<{ jar: CookieJar; priorLastOkAt: Record<SessionScope, number | null> }> {
+  const priorLastOkAt: Record<SessionScope, number | null> = {
+    pooya: null,
+    vu: null,
+    oauth: null,
+  };
   if (!encKey || !encKey.trim()) {
-    return new CookieJar();
+    return { jar: new CookieJar(), priorLastOkAt };
   }
   const merged: StoredCookie[] = [];
   for (const scope of ["oauth", "pooya", "vu"] as const) {
     try {
       const loaded = await repo.loadEncryptedSession(scope, encKey);
-      if (loaded?.cookies) {
-        merged.push(...loaded.cookies);
+      if (loaded) {
+        priorLastOkAt[scope] = loaded.lastOkAt;
+        if (loaded.cookies) {
+          merged.push(...loaded.cookies);
+        }
       }
     } catch {
       // Corrupt or rotated key session is skipped cleanly so fresh OAuth can recover
     }
   }
-  return CookieJar.deserialize(merged, nowMs);
+  return { jar: CookieJar.deserialize(merged, nowMs), priorLastOkAt };
 }
 
 async function saveCombinedCookieJar(
@@ -825,6 +823,8 @@ async function saveCombinedCookieJar(
   jar: CookieJar,
   encKey: string | undefined,
   nowMs: number,
+  verifiedScopes: ReadonlySet<SessionScope>,
+  priorLastOkAt: Record<SessionScope, number | null>,
 ): Promise<void> {
   if (!encKey || !encKey.trim()) return;
   const all = jar.serialize(nowMs);
@@ -848,7 +848,8 @@ async function saveCombinedCookieJar(
 
   for (const scope of ["pooya", "vu", "oauth"] as const) {
     if (grouped[scope].length > 0) {
-      await repo.saveEncryptedSession(scope, grouped[scope], encKey, nowMs, nowMs);
+      const nextLastOkAt = verifiedScopes.has(scope) ? nowMs : priorLastOkAt[scope];
+      await repo.saveEncryptedSession(scope, grouped[scope], encKey, nowMs, nextLastOkAt);
     }
   }
 }
@@ -921,12 +922,17 @@ export async function executeDirectTick(params: {
 
   try {
     const settings = await params.repo.getSettings();
-    const jar = await loadCombinedCookieJar(params.repo, params.env.SESSION_ENC_KEY, nowMs);
-    const extraReadOnlyRules = buildExtraReadOnlyRules([
-      settings.pooyaFoodMenuUrl,
-      settings.pooyaFoodReserveUrl,
-      settings.pooyaAttendanceUrl,
-    ]);
+    const { jar, priorLastOkAt } = await loadCombinedCookieJar(
+      params.repo,
+      params.env.SESSION_ENC_KEY,
+      nowMs,
+    );
+    const verifiedScopes = new Set<SessionScope>();
+    const extraReadOnlyRules = buildPooyaCustomReadOnlyRules({
+      pooyaFoodMenuUrl: settings.pooyaFoodMenuUrl,
+      pooyaFoodReserveUrl: settings.pooyaFoodReserveUrl,
+      pooyaAttendanceUrl: settings.pooyaAttendanceUrl,
+    });
 
     const http = new PortalHttpClient(jar, {
       fetchImpl: params.fetchImpl,
@@ -1038,8 +1044,16 @@ export async function executeDirectTick(params: {
           return fetchAttendanceData();
         }
         case "pooya_schedule": {
-          await ensurePooya();
-          return fetchScheduleData();
+          const mainPage = await ensurePooya();
+          const snapshot = await fetchScheduleData();
+          if (mainPage.url.includes("PuyaMainFrame2.php")) {
+            try {
+              snapshot.term = parsePooyaTermInfo(mainPage.text, nowMs);
+            } catch {
+              // Best-effort parity capture from already-fetched main frame
+            }
+          }
+          return snapshot;
         }
         case "vu_courses_sync": {
           const vu = await ensureVu();
@@ -1110,6 +1124,13 @@ export async function executeDirectTick(params: {
         }
 
         await breaker.recordSuccess(job.module, nowMs);
+        if (job.module.startsWith("pooya_")) {
+          verifiedScopes.add("pooya");
+          verifiedScopes.add("oauth");
+        } else if (job.module.startsWith("vu_")) {
+          verifiedScopes.add("vu");
+          verifiedScopes.add("oauth");
+        }
         await recordJobSuccess(params.repo, {
           jobKey: job.jobKey,
           module: job.module,
@@ -1148,7 +1169,14 @@ export async function executeDirectTick(params: {
       }
     }
 
-    await saveCombinedCookieJar(params.repo, jar, params.env.SESSION_ENC_KEY, nowMs);
+    await saveCombinedCookieJar(
+      params.repo,
+      jar,
+      params.env.SESSION_ENC_KEY,
+      nowMs,
+      verifiedScopes,
+      priorLastOkAt,
+    );
   } finally {
     await params.repo.releaseLock(LOCK_NAME, ownerId);
   }

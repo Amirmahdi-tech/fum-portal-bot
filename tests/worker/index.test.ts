@@ -789,4 +789,131 @@ describe("Worker Entrypoint, Security Middleware & Pull-Relay API (Miniflare D1)
     expect(relayAfter.status).toBe("ONLINE");
     expect(relayAfter.offlineAlertSentAt).toBeNull();
   });
+
+  it("10. blocks queued manual jobs on GET /api/relay/jobs when circuit is OPEN or transportMode is DIRECT, and rejects unknown POST /api/relay/results module with 400", async () => {
+    const nowMs = tehranMs(2026, 12, 14, 17, 0);
+
+    await repo.upsertJob({
+      jobKey: "manual:pooya_grades",
+      module: "pooya_grades",
+      targetId: null,
+      nextRunAt: nowMs - 1000,
+      lastRunAt: null,
+      lastStatus: "queued",
+      consecutiveFailures: 0,
+    });
+    await snapshots.upsertVuCourse({
+      courseId: "404",
+      url: "https://vu.um.ac.ir/course/view.php?id=404",
+      title: "سیستم عامل",
+      isMuted: false,
+      initialized: true,
+      lastCheckedAt: nowMs - 2 * HOUR_MS,
+    });
+
+    // Case A: PULL_RELAY with circuitState === "OPEN" -> returns empty jobs & vuCourses
+    await repo.updateSettings(
+      {
+        transportMode: "PULL_RELAY",
+        circuitState: "OPEN",
+        circuitReason: "CAPTCHA: blocked",
+        pooyaFoodMenuUrl: "https://pooya.um.ac.ir/nutrition/CustomMenu.php",
+      },
+      nowMs,
+    );
+
+    const openHeaders = await buildSignedRelayHeaders(
+      mockEnv.RELAY_AUTH_SECRET,
+      nowMs,
+      "nonce-circuit-open",
+      "",
+    );
+    const ctxOpen = createExecutionContext();
+    const resOpen = await handleFetchRequest(
+      new Request("https://bot.example.com/api/relay/jobs", { headers: openHeaders }),
+      mockEnv,
+      ctxOpen,
+      { nowMs },
+    );
+    await waitOnExecutionContext(ctxOpen);
+    expect(resOpen.status).toBe(200);
+    await expect(resOpen.json()).resolves.toEqual({
+      ok: true,
+      serverTime: nowMs,
+      jobs: [],
+      vuCourses: [],
+      customUrls: {
+        pooyaFoodMenuUrl: "https://pooya.um.ac.ir/nutrition/CustomMenu.php",
+        pooyaFoodReserveUrl: null,
+        pooyaAttendanceUrl: null,
+      },
+    });
+
+    // Case B: transportMode === "DIRECT" with circuitState === "CLOSED" -> returns empty jobs & vuCourses
+    await repo.updateSettings(
+      {
+        transportMode: "DIRECT",
+        circuitState: "CLOSED",
+        circuitReason: null,
+      },
+      nowMs,
+    );
+
+    const directHeaders = await buildSignedRelayHeaders(
+      mockEnv.RELAY_AUTH_SECRET,
+      nowMs,
+      "nonce-direct-mode",
+      "",
+    );
+    const ctxDirect = createExecutionContext();
+    const resDirect = await handleFetchRequest(
+      new Request("https://bot.example.com/api/relay/jobs", { headers: directHeaders }),
+      mockEnv,
+      ctxDirect,
+      { nowMs },
+    );
+    await waitOnExecutionContext(ctxDirect);
+    expect(resDirect.status).toBe(200);
+    await expect(resDirect.json()).resolves.toEqual({
+      ok: true,
+      serverTime: nowMs,
+      jobs: [],
+      vuCourses: [],
+      customUrls: {
+        pooyaFoodMenuUrl: "https://pooya.um.ac.ir/nutrition/CustomMenu.php",
+        pooyaFoodReserveUrl: null,
+        pooyaAttendanceUrl: null,
+      },
+    });
+
+    // Case C: unknown snapshot module on POST /api/relay/results returns HTTP 400 (not 500)
+    const unknownModuleBody = JSON.stringify({
+      jobKey: "manual:unknown",
+      module: "pooya_nonexistent_module",
+      targetId: null,
+      ok: true,
+      fetchedAt: nowMs,
+      data: {},
+    });
+    const unknownModHeaders = await buildSignedRelayHeaders(
+      mockEnv.RELAY_AUTH_SECRET,
+      nowMs,
+      "nonce-unknown-module",
+      unknownModuleBody,
+    );
+    const ctxUnknown = createExecutionContext();
+    const resUnknown = await handleFetchRequest(
+      new Request("https://bot.example.com/api/relay/results", {
+        method: "POST",
+        headers: unknownModHeaders,
+        body: unknownModuleBody,
+      }),
+      mockEnv,
+      ctxUnknown,
+      { nowMs },
+    );
+    await waitOnExecutionContext(ctxUnknown);
+    expect(resUnknown.status).toBe(400);
+    await expect(resUnknown.json()).resolves.toEqual({ error: "Invalid relay result payload" });
+  });
 });

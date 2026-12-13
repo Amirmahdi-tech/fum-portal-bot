@@ -134,6 +134,28 @@ describe("Pooya dining (Yas Self lunch) helpers and parsers", () => {
     expect(menu[0]!.items[0]!.name).toBe("زرشک‌پلو");
   });
 
+  it("accepts plain lunch dish names and rejects breakfast/dinner rows when food menu HTML has no meal (وعده) column", () => {
+    const html = `
+      <table>
+        <tr><th>تاریخ</th><th>روز</th><th>سلف</th><th>غذا</th><th>قیمت</th></tr>
+        <tr><td>۱۴۰۵/۹/۲۴</td><td>شنبه</td><td>سلف یاس</td><td>قورمه‌سبزی</td><td>۱۵۰۰۰۰</td></tr>
+        <tr><td>۱۴۰۵/۹/۲۴</td><td>شنبه</td><td>سلف یاس</td><td>صبحانه پنیر و گردو</td><td>۵۰۰۰۰</td></tr>
+        <tr><td>۱۴۰۵/۹/۲۴</td><td>شنبه</td><td>سلف یاس</td><td>شام عدسی</td><td>۹۰۰۰۰</td></tr>
+        <tr><td>۱۴۰۵/۹/۲۴</td><td>شنبه</td><td>سلف یاس</td><td>Breakfast Omelet</td><td>۵۰۰۰۰</td></tr>
+        <tr><td>۱۴۰۵/۹/۲۴</td><td>شنبه</td><td>سلف یاس</td><td>Dinner Soup</td><td>۸۰۰۰۰</td></tr>
+      </table>
+    `;
+    const menu = parsePooyaFoodMenu(html, 7000);
+    expect(menu).toHaveLength(1);
+    expect(menu[0]).toMatchObject({
+      jalaliDate: "1405/09/24",
+      selfName: "سلف یاس",
+      mealType: "ناهار",
+      updatedAt: 7000,
+    });
+    expect(menu[0]!.items.map((i) => i.name)).toEqual(["قورمه‌سبزی"]);
+  });
+
   it("supports JSON payloads for food menu and reservations", () => {
     const menuJson = JSON.stringify({
       items: [

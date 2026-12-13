@@ -317,4 +317,102 @@ describe("Telegram formatters", () => {
     expect(adminCallbacks).toContain("adm:toggle_exam");
     expect(adminCallbacks).toContain("adm:transport");
   });
+
+  it("formatAttendance renders standard Pooya 'غایب' absence dates and omits 'حاضر' sessions", () => {
+    const records: AttendanceCourseRecord[] = [
+      {
+        courseCode: "C4",
+        courseName: "مبانی برنامه‌سازی",
+        totalSessions: 16,
+        absencesCount: 2,
+        details: [
+          { date: "1405/09/10", status: "غایب", note: null },
+          { date: "1405/09/17", status: "غیبت غیرموجه", note: null },
+          { date: "1405/09/24", status: "حاضر", note: null },
+        ],
+        rowHash: "h4",
+        updatedAt: 1000,
+      },
+    ];
+
+    const text = formatAttendance(records, 3);
+    expect(text).toContain("1405/09/10");
+    expect(text).toContain("1405/09/17");
+    expect(text).not.toContain("1405/09/24");
+  });
+
+  it("formatDeadlines and buildGoogleCalendarUrl normalize trimmed HTTP(S) URLs and reject invalid/non-HTTP URLs", () => {
+    const nowMs = Date.UTC(2026, 11, 14, 10, 0, 0);
+    const items: Array<VuItemRecord & { courseTitle: string }> = [
+      {
+        cmid: "10",
+        courseId: "1",
+        courseTitle: "الگوریتم",
+        moduleType: "assign",
+        title: "تمرین لینک با فاصله",
+        url: "  https://vu.um.ac.ir/mod/assign/view.php?id=10  ",
+        opensAt: null,
+        dueAt: nowMs + 5 * HOUR_MS,
+        submissionStatus: "new",
+        contentHash: "h10",
+        firstSeenAt: nowMs - DAY_MS,
+        updatedAt: nowMs,
+      },
+      {
+        cmid: "11",
+        courseId: "1",
+        courseTitle: "الگوریتم",
+        moduleType: "assign",
+        title: "تمرین لینک نامعتبر",
+        url: "https://",
+        opensAt: null,
+        dueAt: nowMs + 6 * HOUR_MS,
+        submissionStatus: "new",
+        contentHash: "h11",
+        firstSeenAt: nowMs - DAY_MS,
+        updatedAt: nowMs,
+      },
+      {
+        cmid: "12",
+        courseId: "1",
+        courseTitle: "الگوریتم",
+        moduleType: "assign",
+        title: "تمرین لینک جاوااسکریپت",
+        url: "javascript:alert(1)",
+        opensAt: null,
+        dueAt: nowMs + 7 * HOUR_MS,
+        submissionStatus: "new",
+        contentHash: "h12",
+        firstSeenAt: nowMs - DAY_MS,
+        updatedAt: nowMs,
+      },
+    ];
+
+    const res = formatDeadlines(items, nowMs);
+    const urlButtons = res.replyMarkup!.inline_keyboard
+      .flat()
+      .map((b) => b.url)
+      .filter((u): u is string => Boolean(u));
+
+    // Only item 10 gets inline buttons (direct VU link + Google Calendar link), trimmed & normalized
+    expect(urlButtons).toHaveLength(2);
+    expect(urlButtons[0]).toBe("https://vu.um.ac.ir/mod/assign/view.php?id=10");
+    const gcalParsed = new URL(urlButtons[1]!);
+    expect(gcalParsed.searchParams.get("location")).toBe("https://vu.um.ac.ir/mod/assign/view.php?id=10");
+    expect(gcalParsed.searchParams.get("details")).toContain("https://vu.um.ac.ir/mod/assign/view.php?id=10");
+
+    // Invalid URLs must not produce anchor tags or location params
+    expect(res.text).not.toContain('href="https://"');
+    expect(res.text).not.toContain("javascript:alert");
+    const gcalBad = new URL(
+      buildGoogleCalendarUrl({
+        title: "تست",
+        courseTitle: "الگوریتم",
+        dueAt: nowMs + HOUR_MS,
+        url: "javascript:alert(1)",
+      }),
+    );
+    expect(gcalBad.searchParams.get("location")).toBeNull();
+    expect(gcalBad.searchParams.get("details")).not.toContain("javascript:");
+  });
 });

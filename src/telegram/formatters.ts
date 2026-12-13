@@ -89,8 +89,18 @@ function truncateButtonLabel(text: string, maxLen = 22): string {
   return `${trimmed.slice(0, maxLen - 1)}…`;
 }
 
-function isHttpUrl(url: string): boolean {
-  return /^https?:\/\//i.test(url.trim());
+function normalizeHttpUrl(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -104,6 +114,7 @@ export function buildGoogleCalendarUrl(params: {
 }): string {
   const startMs = params.dueAt - HOUR_MS;
   const endMs = params.dueAt;
+  const normalizedUrl = normalizeHttpUrl(params.url);
   const gcal = new URL("https://calendar.google.com/calendar/render");
   gcal.searchParams.set("action", "TEMPLATE");
   gcal.searchParams.set("text", `${params.title} (${params.courseTitle})`);
@@ -113,10 +124,12 @@ export function buildGoogleCalendarUrl(params: {
   );
   gcal.searchParams.set(
     "details",
-    `درس: ${params.courseTitle}\nلینک VU: ${params.url}`,
+    normalizedUrl
+      ? `درس: ${params.courseTitle}\nلینک VU: ${normalizedUrl}`
+      : `درس: ${params.courseTitle}`,
   );
-  if (isHttpUrl(params.url)) {
-    gcal.searchParams.set("location", params.url);
+  if (normalizedUrl) {
+    gcal.searchParams.set("location", normalizedUrl);
   }
   return gcal.toString();
 }
@@ -393,7 +406,7 @@ export function formatAttendance(
     );
 
     const absentDates = rec.details
-      .filter((d) => d.date && /غیبت|absent/i.test(d.status))
+      .filter((d) => d.date && /غایب|غايب|غیبت|غيبت|absent/i.test(d.status))
       .map((d) => `<code>${escapeTelegramHtml(d.date!)}</code>`);
     if (absentDates.length > 0) {
       lines.push(`• تاریخ‌های غیبت: ${absentDates.join("، ")}`);
@@ -446,13 +459,14 @@ export function formatDeadlines(
       `• مهلت: ${dueLabel} (${remainingLabel})`,
       `• وضعیت: ${statusText}`,
     );
-    if (isHttpUrl(item.url)) {
-      lines.push(`• لینک: <a href="${escapeTelegramHtml(item.url)}">مشاهده در VU</a>`);
+    const normalizedUrl = normalizeHttpUrl(item.url);
+    if (normalizedUrl) {
+      lines.push(`• لینک: <a href="${escapeTelegramHtml(normalizedUrl)}">مشاهده در VU</a>`);
     }
 
-    if (keyboard.length < MAX_DEADLINE_BUTTON_ROWS && isHttpUrl(item.url)) {
+    if (keyboard.length < MAX_DEADLINE_BUTTON_ROWS && normalizedUrl) {
       const row: InlineKeyboardButton[] = [
-        { text: `🔗 ${truncateButtonLabel(item.title, 20)}`, url: item.url },
+        { text: `🔗 ${truncateButtonLabel(item.title, 20)}`, url: normalizedUrl },
       ];
       if (item.dueAt !== null) {
         row.push({
@@ -461,7 +475,7 @@ export function formatDeadlines(
             title: item.title,
             courseTitle: item.courseTitle,
             dueAt: item.dueAt,
-            url: item.url,
+            url: normalizedUrl,
           }),
         });
       }

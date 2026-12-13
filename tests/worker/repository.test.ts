@@ -576,6 +576,20 @@ describe("BotRepository & SnapshotRepository (D1)", () => {
       expect(await snapshots.getFoodReservationByDate("1405/09/23")).toEqual(resDays[0]);
       expect(await snapshots.getFoodReservationByDate("1405/09/30")).toBeNull();
 
+      // replaceFoodReservationsFrom removes canceled rows >= fromJalaliDate while keeping older history
+      const replacedResDay: FoodReservationDay = {
+        jalaliDate: "1405/09/25",
+        selfName: "سلف یاس",
+        mealType: "ناهار",
+        foodName: "زرشک‌پلو",
+        status: "رزرو شده",
+        updatedAt: 2_000,
+      };
+      await snapshots.replaceFoodReservationsFrom("1405/09/24", [replacedResDay]);
+      expect(await snapshots.getFoodReservationByDate("1405/09/23")).toEqual(resDays[0]);
+      expect(await snapshots.getFoodReservationByDate("1405/09/24")).toBeNull();
+      expect(await snapshots.getFoodReservationByDate("1405/09/25")).toEqual(replacedResDay);
+
       const grades: PooyaGradeItem[] = [
         {
           itemKey: "cs101:midterm",

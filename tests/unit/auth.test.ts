@@ -224,6 +224,19 @@ describe("PortalHttpClient", () => {
     const httpFolded = new PortalHttpClient(foldedJar, { fetchImpl: foldedFetch });
     await httpFolded.get("https://pooya.um.ac.ir/");
     expect(foldedJar.getCookieHeader("https://pooya.um.ac.ir/")).toBe("A=1; B=2");
+
+    // Malformed redirect Location header -> PortalError("NETWORK")
+    const badRedirectFetch = vi.fn<typeof fetch>(async () => {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "http://[invalid-location" },
+      });
+    });
+    const httpBadRedirect = new PortalHttpClient(new CookieJar(), { fetchImpl: badRedirectFetch });
+    await expect(httpBadRedirect.get("https://pooya.um.ac.ir/")).rejects.toMatchObject({
+      code: "NETWORK",
+      message: "Invalid redirect Location header",
+    });
   });
 });
 

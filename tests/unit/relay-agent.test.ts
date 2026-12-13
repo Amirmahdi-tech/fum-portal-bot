@@ -772,4 +772,100 @@ describe("Pull-Relay Agent (relay/agent.ts)", () => {
     expect(verdictBlocked.pooyaLoginPageStatus).toBe(403);
     expect(blockedHits).toBe(1);
   });
+
+  it("8. manual pooya_schedule sync captures term parity from PuyaMainFrame2.php with zero extra HTTP calls, and sanitizes session key & multi-cookie leaks", async () => {
+    const [pooyaMainHtml, pooyaScheduleHtml] = await Promise.all([
+      loadFixture("pooya-mainframe.html"),
+      loadFixture("pooya-schedule.html"),
+    ]);
+    const fixedNow = 1_765_000_600_000;
+    const explicitKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const cfgWithKey: RelayAgentConfig = {
+      ...baseConfig,
+      sessionEncKeyBase64: explicitKey,
+    };
+
+    await saveLocalCookieJar(
+      sessionFile,
+      new CookieJar([
+        { name: "PHPSESSID", value: "pooya_sched_ok", domain: "pooya.um.ac.ir", path: "/", secure: true },
+      ]),
+      explicitKey,
+    );
+
+    const postedPayloads: RelayResultPayload[] = [];
+    const portalUrls: string[] = [];
+
+    const workerFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.endsWith("/api/relay/jobs")) {
+        return Response.json({
+          ok: true,
+          serverTime: fixedNow,
+          jobs: [
+            {
+              jobKey: "manual:pooya_schedule",
+              module: "pooya_schedule",
+              targetId: null,
+              reason: "manual_queued",
+            },
+          ],
+          vuCourses: [],
+          customUrls: { pooyaFoodMenuUrl: null, pooyaFoodReserveUrl: null, pooyaAttendanceUrl: null },
+        });
+      }
+      postedPayloads.push(JSON.parse(String(init?.body ?? "{}")) as RelayResultPayload);
+      return Response.json({ ok: true, alertsSent: 0, alertsSkipped: 0, circuitOpened: false });
+    };
+
+    const portalFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      portalUrls.push(url);
+      if (url === "https://pooya.um.ac.ir/gateway/PuyaMainFrame2.php") {
+        return new Response(pooyaMainHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      if (url === "https://pooya.um.ac.ir/educ/educfac/ShowStSchedule.php") {
+        return new Response(pooyaScheduleHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const summary = await runRelayCycle(cfgWithKey, {
+      workerFetch,
+      portalFetch,
+      nowMs: () => fixedNow,
+    });
+    expect(summary.ok).toBe(true);
+    expect(portalUrls).toEqual([
+      "https://pooya.um.ac.ir/gateway/PuyaMainFrame2.php",
+      "https://pooya.um.ac.ir/educ/educfac/ShowStSchedule.php",
+    ]);
+    expect(postedPayloads).toHaveLength(1);
+    const schedData = postedPayloads[0]!.data as {
+      term: { currentParity: string | null; eduYear: string | null } | null;
+      slots: unknown[];
+    };
+    expect(schedData.term).not.toBeNull();
+    expect(schedData.term?.currentParity).toBe("even");
+    expect(schedData.slots.length).toBeGreaterThan(0);
+
+    // Error leaking sessionEncKeyBase64 and multi-cookie header is scrubbed completely
+    const leakyWorkerFetch: typeof fetch = async () => {
+      throw new Error(
+        `Relay failed with key=${explicitKey} Cookie: A=1; MoodleSession=SECRET; PHPSESSID=XYZ`,
+      );
+    };
+    const errSummary = await runRelayCycle(cfgWithKey, {
+      workerFetch: leakyWorkerFetch,
+      nowMs: () => fixedNow,
+    });
+    expect(errSummary.ok).toBe(false);
+    expect(errSummary.transientError).toBeDefined();
+    expect(errSummary.transientError).not.toContain(explicitKey);
+    expect(errSummary.transientError).not.toContain("MoodleSession");
+    expect(errSummary.transientError).not.toContain("SECRET");
+    expect(errSummary.transientError).not.toContain("PHPSESSID");
+    expect(errSummary.transientError).not.toContain("XYZ");
+  });
 });

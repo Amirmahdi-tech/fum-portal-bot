@@ -1,6 +1,7 @@
 import { BotRepository } from "./db/repository";
 import { SnapshotRepository } from "./db/snapshots";
 import { timingSafeEqualStr, verifyRelaySignature } from "./lib/crypto";
+import { sanitizeErrorMessage } from "./lib/text";
 import { executeDirectTick, ingestRelaySnapshot } from "./scheduler/executor";
 import { type PlannedJobModule, type PlannedPortalJob, planDuePortalJobs } from "./scheduler/planner";
 import { collectDueReminders, dispatchPendingAlerts } from "./scheduler/reminders";
@@ -13,6 +14,28 @@ const MAX_RELAY_BODY_BYTES = 2 * 1024 * 1024;
 const RELAY_NONCE_TTL_MS = 600_000;
 const HOUR_MS = 3_600_000;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+const ALLOWED_RELAY_RESULT_MODULES = new Set<string>([
+  "pooya_bundle",
+  "pooya_term",
+  "pooya_schedule",
+  "pooya_grades",
+  "pooya_food",
+  "pooya_attendance",
+  "vu_courses_sync",
+  "vu_action_events",
+  "vu_course",
+]);
+
+function getEnvSecrets(env: Env): Array<string | undefined> {
+  return [
+    env.TG_BOT_TOKEN,
+    env.TG_WEBHOOK_SECRET,
+    env.UM_USERNAME,
+    env.UM_PASSWORD,
+    env.SESSION_ENC_KEY,
+    env.RELAY_AUTH_SECRET,
+  ];
+}
 
 export interface WorkerRuntimeOptions {
   nowMs?: number;
@@ -116,7 +139,7 @@ function parseRelayResultPayload(rawBody: string): RelayResultPayload | null {
     typeof parsed.jobKey !== "string" ||
     parsed.jobKey.trim().length === 0 ||
     typeof parsed.module !== "string" ||
-    parsed.module.trim().length === 0 ||
+    !ALLOWED_RELAY_RESULT_MODULES.has(parsed.module) ||
     typeof parsed.ok !== "boolean" ||
     typeof parsed.fetchedAt !== "number" ||
     !Number.isFinite(parsed.fetchedAt)
@@ -256,7 +279,8 @@ async function handleTelegramWebhook(
       nowMs: opts?.nowMs,
       fetchImpl: opts?.fetchImpl,
     }).catch((error) => {
-      const message = error instanceof Error ? error.message : "Unknown error";
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const message = sanitizeErrorMessage(rawMessage, getEnvSecrets(env));
       console.error(
         JSON.stringify({
           level: "error",
@@ -281,11 +305,27 @@ async function handleRelayGetJobs(
   }
 
   const { repo } = auth;
+  const settings = await repo.getSettings();
+  const customUrls = {
+    pooyaFoodMenuUrl: settings.pooyaFoodMenuUrl,
+    pooyaFoodReserveUrl: settings.pooyaFoodReserveUrl,
+    pooyaAttendanceUrl: settings.pooyaAttendanceUrl,
+  };
+
+  if (settings.transportMode !== "PULL_RELAY" || settings.circuitState !== "CLOSED") {
+    return Response.json({
+      ok: true,
+      serverTime: nowMs,
+      jobs: [],
+      vuCourses: [],
+      customUrls,
+    });
+  }
+
   const snapshots = new SnapshotRepository(env.DB);
-  const [plannedJobs, storedJobs, settings, vuCourses] = await Promise.all([
+  const [plannedJobs, storedJobs, vuCourses] = await Promise.all([
     planDuePortalJobs(repo, snapshots, nowMs),
     repo.listJobs(),
-    repo.getSettings(),
     snapshots.listVuCourses(false),
   ]);
 
@@ -313,11 +353,7 @@ async function handleRelayGetJobs(
     serverTime: nowMs,
     jobs,
     vuCourses,
-    customUrls: {
-      pooyaFoodMenuUrl: settings.pooyaFoodMenuUrl,
-      pooyaFoodReserveUrl: settings.pooyaFoodReserveUrl,
-      pooyaAttendanceUrl: settings.pooyaAttendanceUrl,
-    },
+    customUrls,
   });
 }
 
@@ -409,7 +445,8 @@ export async function handleFetchRequest(
 
     return Response.json({ error: "Not found" }, { status: 404 });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = sanitizeErrorMessage(rawMessage, getEnvSecrets(env));
     console.error(
       JSON.stringify({
         level: "error",
@@ -532,7 +569,8 @@ export default {
   ): Promise<void> {
     ctx.waitUntil(
       runScheduledTick(env).catch((error) => {
-        const message = error instanceof Error ? error.message : "Unknown error";
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = sanitizeErrorMessage(rawMessage, getEnvSecrets(env));
         console.error(
           JSON.stringify({
             level: "error",

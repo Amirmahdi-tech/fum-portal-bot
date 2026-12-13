@@ -153,6 +153,27 @@ describe("VU parser", () => {
     });
   });
 
+  it("classifies Moodle English 'No attempt' submission status as 'new'", () => {
+    const html = `
+      <table class="generaltable">
+        <tr><th>Name</th><th>Due date</th><th>Submission status</th><th>Grade</th></tr>
+        <tr>
+          <td><a href="https://vu.um.ac.ir/mod/assign/view.php?id=2001">Lab 1</a></td>
+          <td>1405/10/01 23:59</td>
+          <td>No attempt</td>
+          <td>-</td>
+        </tr>
+      </table>
+    `;
+    const rows = parseVuAssignIndex(html, "https://vu.um.ac.ir/mod/assign/index.php?id=456");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      cmid: "2001",
+      title: "Lab 1",
+      submissionStatus: "new",
+    });
+  });
+
   it("handles empty/no-assignments pages cleanly and throws PARSE_MISMATCH on invalid assign index HTML", () => {
     expect(
       parseVuAssignIndex(
@@ -379,6 +400,51 @@ describe("VU client", () => {
         eventType: "close",
       },
     ]);
+  });
+
+  it("fetchVuActionEvents falls back to extractCmidFromUrl when cmid is 0 and skips zero-only ids", async () => {
+    const payload = JSON.stringify([
+      {
+        error: false,
+        data: {
+          events: [
+            {
+              id: 6001,
+              cmid: 0,
+              instance: 0,
+              modulename: "assign",
+              activityname: "تمرین با cmid صفر",
+              url: "https://vu.um.ac.ir/mod/assign/view.php?id=3045",
+              timesort: 1797280140,
+              eventtype: "due",
+              course: { id: 456, fullname: "الگوریتم" },
+            },
+            {
+              id: 6002,
+              cmid: 0,
+              instance: 0,
+              modulename: "assign",
+              activityname: "رویداد بدون شناسه معتبر",
+              url: "https://vu.um.ac.ir/my/",
+              timesort: 1797280140,
+              eventtype: "due",
+              course: { id: 456, fullname: "الگوریتم" },
+            },
+          ],
+        },
+      },
+    ]);
+    const http = makeHttp(
+      () =>
+        new Response(payload, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+
+    const events = await fetchVuActionEvents(http, "sess_zero", 1_797_000_000);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.cmid).toBe("3045");
   });
 
   it("course, assign index, and activity fetchers throw AUTH_FAILED when redirected to login", async () => {

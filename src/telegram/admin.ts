@@ -1,7 +1,7 @@
 import type { BotRepository } from "../db/repository";
 import type { SnapshotRepository } from "../db/snapshots";
 import { formatJalaliDateTime } from "../lib/jalali";
-import { escapeTelegramHtml, toEnglishDigits } from "../lib/text";
+import { escapeTelegramHtml, sanitizeErrorMessage, toEnglishDigits } from "../lib/text";
 import { CircuitBreaker } from "../portal/circuit-breaker";
 import { CookieJar } from "../portal/cookie-jar";
 import { extractCmidFromUrl } from "../portal/vu/parser";
@@ -493,7 +493,15 @@ async function handleManualSyncCallback(
       },
     });
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
+    const rawErrMsg = err instanceof Error ? err.message : String(err);
+    const errMsg = sanitizeErrorMessage(rawErrMsg, [
+      env.TG_BOT_TOKEN,
+      env.TG_WEBHOOK_SECRET,
+      env.UM_USERNAME,
+      env.UM_PASSWORD,
+      env.SESSION_ENC_KEY,
+      env.RELAY_AUTH_SECRET,
+    ]);
     await repo.appendLog("error", "admin", `Manual sync ${target} failed`, { error: errMsg }, nowMs);
     await editAdminPanel(tg, chatId, messageId, {
       text: `❌ <b>خطا در همگام‌سازی ${escapeTelegramHtml(targetLabel)}:</b>\n<code>${escapeTelegramHtml(errMsg)}</code>`,

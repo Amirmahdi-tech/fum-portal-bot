@@ -3,7 +3,8 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { decryptJson, encryptJson, signRelayPayload } from "../src/lib/crypto";
-import type { ExtraReadOnlyRule } from "../src/portal/allowlist";
+import { sanitizeErrorMessage } from "../src/lib/text";
+import { buildPooyaCustomReadOnlyRules } from "../src/portal/allowlist";
 import { hasCaptcha, isOAuthOrLoginPage, UmAuthClient } from "../src/portal/auth";
 import { CookieJar } from "../src/portal/cookie-jar";
 import { isPortalError, PortalError } from "../src/portal/errors";
@@ -154,35 +155,8 @@ function logJson(level: "info" | "warn" | "error", event: string, meta?: Record<
   }
 }
 
-function sanitizeText(raw: string, secrets: string[]): string {
-  let out = raw
-    .replace(/\b(cookie|set-cookie|authorization)\s*:\s*[^;\r\n]+/gi, "$1: [REDACTED]")
-    .replace(/\b(password|passwd|pass|secret|token|sesskey)\s*=\s*[^\s;&]+/gi, "$1=[REDACTED]");
-  for (const secret of secrets) {
-    if (secret && secret.length >= 3) {
-      out = out.split(secret).join("[REDACTED]");
-    }
-  }
-  return out;
-}
-
-function buildExtraReadOnlyRules(urls: Array<string | null | undefined>): ExtraReadOnlyRule[] {
-  const rules: ExtraReadOnlyRule[] = [];
-  for (const rawUrl of urls) {
-    if (!rawUrl) continue;
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol !== "https:") continue;
-      rules.push({
-        host: parsed.hostname.toLowerCase(),
-        method: "GET",
-        pathPrefix: parsed.pathname || "/",
-      });
-    } catch {
-      // Ignore malformed custom URLs
-    }
-  }
-  return rules;
+function sanitizeText(raw: string, secrets: Array<string | null | undefined>): string {
+  return sanitizeErrorMessage(raw, secrets);
 }
 
 function assertAuthenticatedPooyaResponse(res: PortalResponse, context: string): void {
@@ -325,7 +299,12 @@ export async function runRelayCycle(
   const workerFetch = deps?.workerFetch ?? fetch;
   const nowMs = deps?.nowMs ?? (() => Date.now());
   const sleepFn = deps?.sleep ?? defaultSleep;
-  const secretsToRedact = [config.umPassword, config.umUsername, config.relayAuthSecret];
+  const secretsToRedact: Array<string | null | undefined> = [
+    config.umPassword,
+    config.umUsername,
+    config.relayAuthSecret,
+    config.sessionEncKeyBase64,
+  ];
 
   let jobsPayload: RelayJobsResponse;
   try {
@@ -391,13 +370,14 @@ export async function runRelayCycle(
     config.relayAuthSecret,
     config.sessionEncKeyBase64,
   );
+  secretsToRedact.push(keyBase64);
   const jar = await loadLocalCookieJar(config.sessionFile, keyBase64);
   const customUrls = jobsPayload.customUrls ?? {};
-  const extraReadOnlyRules = buildExtraReadOnlyRules([
-    customUrls.pooyaFoodMenuUrl,
-    customUrls.pooyaFoodReserveUrl,
-    customUrls.pooyaAttendanceUrl,
-  ]);
+  const extraReadOnlyRules = buildPooyaCustomReadOnlyRules({
+    pooyaFoodMenuUrl: customUrls.pooyaFoodMenuUrl,
+    pooyaFoodReserveUrl: customUrls.pooyaFoodReserveUrl,
+    pooyaAttendanceUrl: customUrls.pooyaAttendanceUrl,
+  });
 
   const http = new PortalHttpClient(jar, {
     fetchImpl: deps?.portalFetch,
@@ -521,8 +501,16 @@ export async function runRelayCycle(
         return fetchAttendanceData(ts);
       }
       case "pooya_schedule": {
-        await ensurePooya();
-        return fetchScheduleData(ts);
+        const mainPage = await ensurePooya();
+        const snapshot = await fetchScheduleData(ts);
+        if (mainPage.url.includes("PuyaMainFrame2.php")) {
+          try {
+            snapshot.term = parsePooyaTermInfo(mainPage.text, ts);
+          } catch {
+            // Best-effort parity capture from already-fetched main frame
+          }
+        }
+        return snapshot;
       }
       case "vu_courses":
       case "vu_courses_sync": {
@@ -799,7 +787,13 @@ async function runCli(): Promise<void> {
 
 if (isDirectCliRun()) {
   runCli().catch((err) => {
-    const message = err instanceof Error ? err.message : String(err);
+    const rawMessage = err instanceof Error ? err.message : String(err);
+    const message = sanitizeErrorMessage(rawMessage, [
+      process.env.UM_PASSWORD,
+      process.env.UM_USERNAME,
+      process.env.RELAY_AUTH_SECRET,
+      process.env.RELAY_SESSION_ENC_KEY,
+    ]);
     logJson("error", "relay_cli_fatal", { error: message });
     process.exitCode = 1;
   });

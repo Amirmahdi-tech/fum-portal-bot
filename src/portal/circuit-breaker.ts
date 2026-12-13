@@ -1,4 +1,5 @@
 import type { BotRepository } from "../db/repository";
+import { sanitizeErrorMessage } from "../lib/text";
 import type { BotSettings } from "../types/domain";
 import { PortalError, type PortalErrorCode, isPortalError } from "./errors";
 
@@ -8,9 +9,7 @@ export type { PortalErrorCode };
 const MAX_REASON_LENGTH = 300;
 
 function sanitizeReason(raw: string): string {
-  const redacted = raw
-    .replace(/\b(cookie|set-cookie|authorization)\s*:\s*[^;\r\n]+/gi, "$1: [REDACTED]")
-    .replace(/\b(password|passwd|pass|secret|token|sesskey)\s*=\s*[^\s;&]+/gi, "$1=[REDACTED]");
+  const redacted = sanitizeErrorMessage(raw);
   return redacted.length > MAX_REASON_LENGTH
     ? `${redacted.slice(0, MAX_REASON_LENGTH)}...`
     : redacted;

@@ -15,6 +15,14 @@ export interface ExtraReadOnlyRule {
   host: string;
   method: "GET" | "POST";
   pathPrefix: string;
+  exactPath?: boolean;
+  allowReadOnlyReservePath?: boolean;
+}
+
+export interface PooyaCustomUrlConfig {
+  pooyaFoodMenuUrl?: string | null;
+  pooyaFoodReserveUrl?: string | null;
+  pooyaAttendanceUrl?: string | null;
 }
 
 export interface ReadOnlyCheckOptions {
@@ -22,6 +30,7 @@ export interface ReadOnlyCheckOptions {
 }
 
 const MUTATING_PATH_REGEX = /reserve|cancel|delete|submit|save|buy|pay|logout/i;
+const NON_RESERVE_MUTATING_PATH_REGEX = /cancel|delete|submit|save|buy|pay|logout/i;
 
 const GET_EXACT_PATHS: Readonly<Record<string, readonly string[]>> = {
   "pooya.um.ac.ir": [
@@ -60,10 +69,22 @@ function safeDecodeURIComponent(value: string): string {
   }
 }
 
-function hasMutatingKeyword(value: string): boolean {
+function decodePathnameNormalized(pathname: string): string {
+  let current = pathname;
+  for (let i = 0; i < 3; i++) {
+    const decoded = safeDecodeURIComponent(current);
+    if (decoded === current) {
+      break;
+    }
+    current = decoded;
+  }
+  return current.replace(/\/{2,}/g, "/");
+}
+
+function matchesKeywordRegex(value: string, regex: RegExp): boolean {
   let current = value;
   for (let i = 0; i < 3; i++) {
-    if (MUTATING_PATH_REGEX.test(current)) {
+    if (regex.test(current)) {
       return true;
     }
     const decoded = safeDecodeURIComponent(current);
@@ -75,23 +96,81 @@ function hasMutatingKeyword(value: string): boolean {
   return false;
 }
 
-function matchesExtraRule(
+function hasMutatingKeyword(value: string): boolean {
+  return matchesKeywordRegex(value, MUTATING_PATH_REGEX);
+}
+
+function hasNonReserveMutatingKeyword(value: string): boolean {
+  return matchesKeywordRegex(value, NON_RESERVE_MUTATING_PATH_REGEX);
+}
+
+function findMatchingExtraRules(
   host: string,
   method: string,
   pathname: string,
   extraRules?: ExtraReadOnlyRule[],
-): boolean {
-  if (!extraRules || extraRules.length === 0) return false;
+): ExtraReadOnlyRule[] {
+  if (!extraRules || extraRules.length === 0) return [];
+  const normalizedPathname = decodePathnameNormalized(pathname);
+  const matched: ExtraReadOnlyRule[] = [];
   for (const rule of extraRules) {
-    if (
-      rule.host.toLowerCase() === host &&
-      rule.method === method &&
-      pathname.startsWith(rule.pathPrefix)
+    if (rule.host.toLowerCase() !== host) continue;
+    const methodMatches =
+      rule.method === method || (rule.method === "GET" && method === "HEAD");
+    if (!methodMatches) continue;
+
+    const normalizedRulePath = decodePathnameNormalized(rule.pathPrefix);
+    if (rule.exactPath) {
+      if (normalizedPathname === normalizedRulePath) {
+        matched.push(rule);
+      }
+    } else if (
+      pathname.startsWith(rule.pathPrefix) &&
+      normalizedPathname.startsWith(normalizedRulePath)
     ) {
-      return true;
+      matched.push(rule);
     }
   }
-  return false;
+  return matched;
+}
+
+/**
+ * Builds strict exact-path GET read-only allowlist rules for operator-calibrated
+ * Pooya URLs (`pooyaFoodMenuUrl`, `pooyaFoodReserveUrl`, `pooyaAttendanceUrl`).
+ * Rejects non-HTTPS, non-`pooya.um.ac.ir`, credentialed, malformed, or root (`/`) URLs.
+ */
+export function buildPooyaCustomReadOnlyRules(urls: PooyaCustomUrlConfig): ExtraReadOnlyRule[] {
+  const candidates: Array<{ rawUrl?: string | null; isFoodReserveUrl: boolean }> = [
+    { rawUrl: urls.pooyaFoodMenuUrl, isFoodReserveUrl: false },
+    { rawUrl: urls.pooyaFoodReserveUrl, isFoodReserveUrl: true },
+    { rawUrl: urls.pooyaAttendanceUrl, isFoodReserveUrl: false },
+  ];
+
+  const rules: ExtraReadOnlyRule[] = [];
+  for (const { rawUrl, isFoodReserveUrl } of candidates) {
+    if (!rawUrl || !rawUrl.trim()) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== "https:") continue;
+    if (parsed.hostname.toLowerCase() !== "pooya.um.ac.ir") continue;
+    if (parsed.username || parsed.password) continue;
+    const normalizedPath = decodePathnameNormalized(parsed.pathname);
+    if (parsed.pathname.length <= 1 || normalizedPath.length <= 1) continue;
+
+    rules.push({
+      host: "pooya.um.ac.ir",
+      method: "GET",
+      pathPrefix: parsed.pathname,
+      exactPath: true,
+      allowReadOnlyReservePath: isFoodReserveUrl,
+    });
+  }
+
+  return rules;
 }
 
 function isAllowedGetPath(host: string, pathname: string): boolean {
@@ -228,12 +307,21 @@ export function assertReadOnlyAllowed(
   const host = parsed.hostname.toLowerCase();
   const pathname = parsed.pathname;
   const isReadOnlyMethod = upperMethod === "GET" || upperMethod === "HEAD";
+  const matchingExtraRules = findMatchingExtraRules(host, upperMethod, pathname, extraRules);
+  const hasMatchingExtraRule = matchingExtraRules.length > 0;
   const isVerifiedReadOnlyReservesPage =
     isReadOnlyMethod &&
     host === "pooya.um.ac.ir" &&
-    pathname === "/nutrition/ShowStudentReserves.php";
+    (pathname === "/nutrition/ShowStudentReserves.php" ||
+      matchingExtraRules.some(
+        (rule) => rule.exactPath === true && rule.allowReadOnlyReservePath === true,
+      ));
 
-  if (!isVerifiedReadOnlyReservesPage && hasMutatingKeyword(pathname)) {
+  if (
+    isVerifiedReadOnlyReservesPage
+      ? hasNonReserveMutatingKeyword(pathname)
+      : hasMutatingKeyword(pathname)
+  ) {
     throw new PortalError(
       "FORBIDDEN_WRITE",
       `Blocked mutating path pattern on ${host}${pathname}`,
@@ -251,7 +339,6 @@ export function assertReadOnlyAllowed(
     }
   }
 
-  const hasMatchingExtraRule = matchesExtraRule(host, upperMethod, pathname, extraRules);
   if (!ALLOWED_HOSTS.has(host) && !hasMatchingExtraRule) {
     throw new PortalError(
       "FORBIDDEN_WRITE",

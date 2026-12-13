@@ -262,15 +262,13 @@ export async function fetchVuActionEvents(
       continue;
     }
 
-    const cmidFromField =
-      ev.cmid !== undefined && ev.cmid !== null && String(ev.cmid).trim() !== ""
-        ? String(ev.cmid).trim()
-        : null;
+    const rawCmidField =
+      ev.cmid !== undefined && ev.cmid !== null ? String(ev.cmid).trim() : "";
+    const cmidFromField = /^[1-9]\d*$/.test(rawCmidField) ? rawCmidField : null;
     const cmidFromUrl = resolvedUrl ? extractCmidFromUrl(resolvedUrl) : null;
-    const cmidFromInstance =
-      ev.instance !== undefined && ev.instance !== null && String(ev.instance).trim() !== ""
-        ? String(ev.instance).trim()
-        : null;
+    const rawInstanceField =
+      ev.instance !== undefined && ev.instance !== null ? String(ev.instance).trim() : "";
+    const cmidFromInstance = /^[1-9]\d*$/.test(rawInstanceField) ? rawInstanceField : null;
 
     const cmid = cmidFromField ?? cmidFromUrl ?? cmidFromInstance;
     if (!cmid) continue;
