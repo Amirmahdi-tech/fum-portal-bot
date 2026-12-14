@@ -1,3 +1,4 @@
+import { DELIVERY_LOCK } from "../db/outbox";
 import { BotRepository, LOG_AGE_MS } from "../db/repository";
 import { decryptJson, encryptJson } from "../lib/crypto";
 import type { TransportMode } from "../types/domain";
@@ -91,6 +92,11 @@ async function activate(env: Env, repo: BotRepository, item: Change, reset: bool
   if (reset && !item.confirmed) throw new PanelError(409, "CONFIRM");
   const db = env.DB;
   const statements = [
+    // A credential refresh for the same account must not orphan pending alerts.
+    reset
+      ? db.prepare("DELETE FROM alert_outbox")
+      : db.prepare("UPDATE alert_outbox SET account_version=? WHERE account_version=(SELECT version FROM portal_account WHERE id=1)")
+          .bind(item.version),
     db
       .prepare("UPDATE portal_account SET version=?, direct_secret=?, device_id=?, updated_at=? WHERE id=1")
       .bind(item.version, item.direct_secret, item.device_id, now),
@@ -119,7 +125,13 @@ async function activate(env: Env, repo: BotRepository, item: Change, reset: bool
       ('gradesInitialized','attendanceInitialized','foodInitialized','foodExpiredOn','scheduleInitialized','parityOverride')`),
     );
   }
-  await db.batch(statements);
+  const owner = crypto.randomUUID();
+  if (!(await repo.acquireLock(DELIVERY_LOCK, owner, 180_000, now))) throw new PanelError(409, "BUSY");
+  try {
+    await db.batch(statements);
+  } finally {
+    await repo.releaseLock(DELIVERY_LOCK, owner);
+  }
   await repo.appendLog(
     "info",
     "account",

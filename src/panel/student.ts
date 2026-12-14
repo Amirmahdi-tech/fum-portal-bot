@@ -11,12 +11,14 @@ import {
 import { extractAbsentDateSet } from "../portal/pooya/attendance";
 import { isActiveReservationStatus } from "../portal/pooya/food";
 import { filterScheduleForDay } from "../portal/pooya/schedule";
+import { vuCoverage } from "../portal/vu/coverage";
 import { resolveCurrentParity } from "../scheduler/reminders";
 import {
   buildGoogleCalendarUrl,
   formatParityLabel,
   formatRemainingTimeFa,
   formatSubmissionStatusFa,
+  quizStart,
   PERSIAN_WEEKDAYS,
 } from "../telegram/formatters";
 
@@ -44,7 +46,7 @@ function activityUrl(raw: string) {
 export async function studentView(repo: BotRepository, db: D1Database, now: number) {
   const snapshots = new SnapshotRepository(db);
   const local = getTehranParts(new Date(now));
-  const [settings, sync, term, schedule, menu, reservations, items, grades, attendance] = await Promise.all([
+  const [settings, sync, term, schedule, menu, reservations, items, grades, attendance, courses] = await Promise.all([
     repo.getSettings(),
     repo.lastSuccess(),
     snapshots.getPooyaTermState(),
@@ -54,8 +56,10 @@ export async function studentView(repo: BotRepository, db: D1Database, now: numb
     snapshots.listUpcomingVuDeadlines(now),
     snapshots.listPooyaGrades(),
     snapshots.listPooyaAttendance(),
+    snapshots.listVuCourses(false),
   ]);
   const active = settings.enabledModules;
+  const coverage = vuCoverage(settings, courses, sync, now);
   const parity = resolveCurrentParity(settings, term, now);
   const today = local.dayOfWeek;
   const days = Array.from({ length: 14 }, (_, index) => {
@@ -102,6 +106,7 @@ export async function studentView(repo: BotRepository, db: D1Database, now: numb
         .filter((i) => i.dueAt! > now)
         .map((i) => {
           const dueAt = i.dueAt!;
+          const startsAt = quizStart(i);
           const due = getTehranParts(new Date(dueAt));
           const url = activityUrl(i.url);
           return {
@@ -113,6 +118,7 @@ export async function studentView(repo: BotRepository, db: D1Database, now: numb
             today: local.isoDate === due.isoDate,
             minute: due.hour * 60 + due.minute,
             date: formatJalaliDate(new Date(dueAt)).split(" ").slice(0, 2).join(" "),
+            opens: startsAt !== null ? formatJalaliDateTime(startsAt) : null,
             deadline: formatJalaliDateTime(dueAt),
             time: formatJalaliDateTime(dueAt).split("، ")[1],
             remaining: fa(formatRemainingTimeFa(dueAt - now)),
@@ -121,6 +127,7 @@ export async function studentView(repo: BotRepository, db: D1Database, now: numb
             calendar: buildGoogleCalendarUrl({
               title: i.title,
               courseTitle: i.courseTitle,
+              startsAt,
               dueAt,
               url: url || "",
             }),
@@ -167,7 +174,8 @@ export async function studentView(repo: BotRepository, db: D1Database, now: numb
           settings.foodInitialized || !!(menu.length || reservations.length),
           "pooya_food",
         ),
-    todo: state(active.vu, !!items.length, "vu"),
+    todo: coverage.text,
+    todoWarning: coverage.partial ? coverage.text : "",
     grades: state(active.pooyaGrades, settings.gradesInitialized || !!grades.length, "pooya_grades"),
     attendance: state(
       active.pooyaAttendance,

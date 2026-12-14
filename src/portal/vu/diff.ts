@@ -1,3 +1,4 @@
+import { normalizeFa, toEnglishDigits } from "../../lib/text";
 import type { SubmissionStatus, VuItemRecord } from "../../types/domain";
 import type { MoodleCalendarActionEvent } from "./client";
 import {
@@ -7,7 +8,7 @@ import {
 } from "./parser";
 
 export interface VuDiffEvent {
-  type: "new_file" | "new_deadline" | "deadline_changed" | "submission_changed";
+  type: "new_file" | "new_deadline" | "deadline_changed" | "submission_changed" | "grade_changed";
   courseId: string;
   item: VuItemRecord;
   previousDueAt?: number | null;
@@ -38,40 +39,52 @@ function computeItemHash(parts: readonly (string | number | null)[]): string {
   return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
 }
 
+// Keep an assignment fingerprint, never the grade text. A missing column or
+// placeholder must not erase a published grade and cause a duplicate later.
+function assignmentGradeHash(cmid: string, row?: VuAssignSubmissionRow, previous?: string) {
+  if (typeof row?.gradeText !== "string") return previous;
+  const value = toEnglishDigits(normalizeFa(row.gradeText))
+    .replace(/٫/g, ".")
+    .replace(/\s*\/\s*/g, "/")
+    .replace(/\d+(?:\.\d+)?/g, part => String(Number(part)))
+    .toLowerCase();
+  if (!value || /^(?:[-–—]+(?:\/.*)?|n\/a|not (?:yet )?graded|بدون نمره|(?:هنوز )?نمره (?:داده|ثبت) نشده(?: است)?)$/.test(value)) {
+    return previous ?? "";
+  }
+  return computeItemHash([cmid, value]);
+}
+
 function eventDuePriority(eventType: string): number {
   if (eventType === "due" || eventType === "close") return 3;
-  if (eventType === "gradingdue") return 2;
   if (eventType === "open" || eventType === "opens") return 0;
   return 1;
 }
 
-function indexActionEventsByCmid(
+export function indexActionEventsByCmid(
   courseId: string,
   actionEvents: readonly MoodleCalendarActionEvent[],
-): { dueByCmid: Map<string, number>; opensByCmid: Map<string, number> } {
-  const bestDueEventByCmid = new Map<string, MoodleCalendarActionEvent>();
-  const opensByCmid = new Map<string, number>();
+) {
+  const dueByCmid = new Map<string, MoodleCalendarActionEvent>();
+  const opensByCmid = new Map<string, MoodleCalendarActionEvent>();
 
   for (const ev of actionEvents) {
     if (ev.courseId && ev.courseId !== courseId) continue;
+    // A grading target belongs to the instructor, not to the student.
+    if (ev.eventType === "gradingdue") continue;
 
     if (ev.eventType === "open" || ev.eventType === "opens") {
       if (!opensByCmid.has(ev.cmid)) {
-        opensByCmid.set(ev.cmid, ev.dueAt);
+        opensByCmid.set(ev.cmid, ev);
       }
       continue;
     }
 
-    const existing = bestDueEventByCmid.get(ev.cmid);
+    const existing = dueByCmid.get(ev.cmid);
     if (!existing || eventDuePriority(ev.eventType) >= eventDuePriority(existing.eventType)) {
-      bestDueEventByCmid.set(ev.cmid, ev);
+      dueByCmid.set(ev.cmid, ev);
     }
   }
 
-  const dueByCmid = new Map<string, number>();
-  for (const [cmid, ev] of bestDueEventByCmid) {
-    dueByCmid.set(cmid, ev.dueAt);
-  }
   return { dueByCmid, opensByCmid };
 }
 
@@ -124,8 +137,8 @@ export function diffVuCourseItems(params: {
     seenCmids.add(act.cmid);
 
     const prev = prevByCmid.get(act.cmid);
-    const eventDueAt = dueByCmid.get(act.cmid) ?? null;
-    const eventOpensAt = opensByCmid.get(act.cmid) ?? null;
+    const eventDueAt = dueByCmid.get(act.cmid)?.dueAt ?? null;
+    const eventOpensAt = opensByCmid.get(act.cmid)?.dueAt ?? null;
     const sub = submissionByCmid.get(act.cmid);
 
     const dueAt =
@@ -134,6 +147,9 @@ export function diffVuCourseItems(params: {
     const submissionStatus: SubmissionStatus =
       sub?.submissionStatus ?? prev?.submissionStatus ?? "unknown";
 
+    const gradeHash = act.moduleType === "assign"
+      ? assignmentGradeHash(act.cmid, sub, prev?.gradeHash)
+      : undefined;
     const contentHash = computeItemHash([
       act.moduleType,
       act.title,
@@ -152,6 +168,7 @@ export function diffVuCourseItems(params: {
       opensAt,
       dueAt,
       submissionStatus,
+      ...(gradeHash !== undefined && { gradeHash }),
       contentHash,
       firstSeenAt: prev ? prev.firstSeenAt : nowMs,
       updatedAt: nowMs,
@@ -182,6 +199,10 @@ export function diffVuCourseItems(params: {
         item,
         previousDueAt: prev.dueAt,
       });
+    }
+
+    if (prev.gradeHash !== undefined && item.gradeHash && prev.gradeHash !== item.gradeHash) {
+      events.push({ type: "grade_changed", courseId: params.courseId, item });
     }
 
     if (prev.submissionStatus !== item.submissionStatus) {

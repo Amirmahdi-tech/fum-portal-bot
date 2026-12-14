@@ -12,6 +12,7 @@ import { BotRepository } from "./db/repository";
 import { SnapshotRepository } from "./db/snapshots";
 import { timingSafeEqualStr, verifyRelaySignature } from "./lib/crypto";
 import { sanitizeErrorMessage } from "./lib/text";
+import { dispatchChanges } from "./scheduler/outbox";
 import { executeDirectTick, ingestRelaySnapshot } from "./scheduler/executor";
 import { type PlannedJobModule, type PlannedPortalJob, planDuePortalJobs } from "./scheduler/planner";
 import { collectDueReminders, dispatchPendingAlerts } from "./scheduler/reminders";
@@ -432,19 +433,17 @@ async function handleRelayPostResults(
         "sync",
       );
     const tg = new TelegramClient(env.TG_BOT_TOKEN, opts?.fetchImpl);
-    const dispatchStats = await dispatchPendingAlerts(
-      auth.repo,
-      alerts,
-      (alert) =>
-        tg
-          .sendMessage(env.ALLOWED_CHAT_ID, alert.text, {
-            parseMode: alert.parseMode === "HTML" ? "HTML" : undefined,
-            replyMarkup: alertKeyboard(alert.category, alert.dedupKey),
-            disableWebPagePreview: true,
-          })
-          .then(() => undefined),
-      nowMs,
-    );
+    const send = (alert: PendingAlert) =>
+      tg
+        .sendMessage(env.ALLOWED_CHAT_ID, alert.text, {
+          parseMode: alert.parseMode === "HTML" ? "HTML" : undefined,
+          replyMarkup: alertKeyboard(alert.category, alert.dedupKey),
+          disableWebPagePreview: true,
+        })
+        .then(() => undefined);
+    const dispatchStats = payload.ok
+      ? await dispatchChanges(env.DB, auth.repo, send, nowMs, alerts)
+      : await dispatchPendingAlerts(auth.repo, alerts, send, nowMs);
 
     return Response.json({
       ok: true,
@@ -549,6 +548,7 @@ export async function runScheduledTick(env: Env, opts?: WorkerRuntimeOptions): P
 
   let relayRemindersSent = 0;
   if (settings.transportMode === "PULL_RELAY") {
+    await dispatchChanges(env.DB, repo, sendAlert, nowMs);
     const dueReminders = await collectDueReminders(repo, snapshots, nowMs);
     if (dueReminders.length) {
       relayRemindersSent = (await dispatchPendingAlerts(repo, dueReminders, sendAlert, nowMs)).sent;

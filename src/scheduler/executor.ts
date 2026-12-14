@@ -28,7 +28,7 @@ import {
   fetchVuCourses,
   type MoodleCalendarActionEvent,
 } from "../portal/vu/client";
-import { diffVuCourseItems } from "../portal/vu/diff";
+import { diffVuCourseItems, indexActionEventsByCmid } from "../portal/vu/diff";
 import {
   parseVuAssignIndex,
   parseVuCourseActivities,
@@ -50,6 +50,7 @@ import type {
   VuCourseSummary,
   VuItemRecord,
 } from "../types/domain";
+import { dispatchChanges } from "./outbox";
 import { type PlannedJobModule, type PlannedPortalJob, planDuePortalJobs } from "./planner";
 import {
   buildTuesdayFoodOpenAlert,
@@ -155,7 +156,7 @@ function serializeScheduleSlots(slots: ScheduleSlot[]): string {
   return slots
     .map(
       (s) =>
-        `${s.id}|${s.courseName}|${s.dayOfWeek}|${s.startTime}|${s.endTime}|${s.room ?? ""}|${s.weekType}`,
+        `${s.id}|${s.courseName}|${s.dayOfWeek}|${s.startTime}|${s.endTime}|${s.room ?? ""}|${s.weekType}|${s.locationFull ?? ""}|${s.teacher ?? ""}`,
     )
     .sort()
     .join("\n");
@@ -218,26 +219,22 @@ async function applyPooyaScheduleSnapshot(
   if (term) {
     await snapshots.savePooyaTermState(term);
   }
-  await snapshots.replacePooyaSchedule(slots);
-
+  const alerts: PendingAlert[] = [];
+  if (settings.scheduleInitialized && scheduleChanged(prevSlots, slots)) {
+    const hash = computeSimpleHash(serializeScheduleSlots(slots));
+    alerts.push({
+      dedupKey: `pooya:schedule:updated:${hash}:${slots.length}`,
+      category: "pooya_schedule",
+      parseMode: "HTML",
+      createdAt: nowMs,
+      text: `📅 <b>به‌روزرسانی برنامه کلاسی پویا</b>\nبرنامه هفتگی با ${slots.length} جلسه کلاسی به‌روزرسانی شد.`,
+    });
+  }
+  await snapshots.replacePooyaSchedule(slots, alerts);
   if (!settings.scheduleInitialized) {
     await repo.updateSettings({ scheduleInitialized: true }, nowMs);
-    return [];
   }
-
-  if (scheduleChanged(prevSlots, slots)) {
-    const hash = computeSimpleHash(serializeScheduleSlots(slots));
-    return [
-      {
-        dedupKey: `pooya:schedule:updated:${hash}:${slots.length}`,
-        category: "pooya_schedule",
-        parseMode: "HTML",
-        createdAt: nowMs,
-        text: `📅 <b>به‌روزرسانی برنامه کلاسی پویا</b>\nبرنامه هفتگی با ${slots.length} جلسه کلاسی به‌روزرسانی شد.`,
-      },
-    ];
-  }
-  return [];
+  return alerts;
 }
 
 async function applyPooyaGradesSnapshot(
@@ -258,14 +255,7 @@ async function applyPooyaGradesSnapshot(
   ]);
 
   const { items, changes } = diffPooyaGrades(prev, incoming, settings.gradesInitialized);
-  await snapshots.upsertPooyaGrades(items);
-
-  if (!settings.gradesInitialized) {
-    await repo.updateSettings({ gradesInitialized: true }, nowMs);
-    return [];
-  }
-
-  return changes.map((change) => {
+  const alerts = changes.map((change) => {
     const maxPart = change.item.maxGrade ? ` از ${escapeTelegramHtml(change.item.maxGrade)}` : "";
     const prevPart =
       change.type === "updated" && change.previousGrade !== null
@@ -286,6 +276,16 @@ async function applyPooyaGradesSnapshot(
       ].join("\n"),
     };
   });
+  // Retain the existing immediate notification, but do not store another
+  // copy of the actual scores in a retry payload.
+  await snapshots.upsertPooyaGrades(items, alerts.map((alert, index) => ({
+    ...alert,
+    text: `🎓 <b>به‌روزرسانی نمره در پویا</b>\n📚 درس: ${escapeTelegramHtml(changes[index]!.item.courseName)}\n📌 عنوان: ${escapeTelegramHtml(changes[index]!.item.title)}`,
+  })));
+  if (!settings.gradesInitialized) {
+    await repo.updateSettings({ gradesInitialized: true }, nowMs);
+  }
+  return alerts;
 }
 
 async function applyPooyaFoodSnapshot(
@@ -313,7 +313,16 @@ async function applyPooyaFoodSnapshot(
     repo.getSettings(),
   ]);
 
-  await snapshots.upsertFoodMenu(menu);
+  const alerts: PendingAlert[] = [];
+  if (settings.foodInitialized && !settings.foodExpiredOn && settings.foodAutoRemind) {
+    const nextWeek = getNextWeekJalaliRange(nowMs);
+    const prevOpened = detectNextWeekMenuOpened(prevMenu, nextWeek.startJalali, nextWeek.endJalali);
+    const nextOpened = detectNextWeekMenuOpened(menu, nextWeek.startJalali, nextWeek.endJalali);
+    if (prevOpened.length === 0 && nextOpened.length > 0) {
+      alerts.push(buildTuesdayFoodOpenAlert(nextOpened, nextWeek.startJalali, nowMs));
+    }
+  }
+  await snapshots.upsertFoodMenu(menu, alerts);
   if (hasReservationsField) {
     const todayJalali = getTehranParts(new Date(nowMs)).jalaliDateStr;
     await snapshots.replaceFoodReservationsFrom(todayJalali, reservations);
@@ -321,21 +330,8 @@ async function applyPooyaFoodSnapshot(
 
   if (!settings.foodInitialized || settings.foodExpiredOn) {
     await repo.updateSettings({ foodInitialized: true, foodExpiredOn: null }, nowMs);
-    return [];
   }
-
-  if (!settings.foodAutoRemind) {
-    return [];
-  }
-
-  const nextWeek = getNextWeekJalaliRange(nowMs);
-  const prevOpened = detectNextWeekMenuOpened(prevMenu, nextWeek.startJalali, nextWeek.endJalali);
-  const nextOpened = detectNextWeekMenuOpened(menu, nextWeek.startJalali, nextWeek.endJalali);
-
-  if (prevOpened.length === 0 && nextOpened.length > 0) {
-    return [buildTuesdayFoodOpenAlert(nextOpened, nextWeek.startJalali, nowMs)];
-  }
-  return [];
+  return alerts;
 }
 
 async function applyPooyaAttendanceSnapshot(
@@ -361,14 +357,7 @@ async function applyPooyaAttendanceSnapshot(
     settings.attendanceInitialized,
     settings.absenceWarningThreshold,
   );
-  await snapshots.upsertPooyaAttendance(records);
-
-  if (!settings.attendanceInitialized) {
-    await repo.updateSettings({ attendanceInitialized: true }, nowMs);
-    return [];
-  }
-
-  return alerts.map((alert) => {
+  const notifications = alerts.map((alert) => {
     const statusLine = alert.exceededLimit
       ? "🚨 <b>هشدار: تعداد غیبت‌ها به سقف مجاز رسید یا از آن گذشت!</b>"
       : alert.nearLimit
@@ -392,6 +381,11 @@ async function applyPooyaAttendanceSnapshot(
       ].join("\n"),
     };
   });
+  await snapshots.upsertPooyaAttendance(records, notifications);
+  if (!settings.attendanceInitialized) {
+    await repo.updateSettings({ attendanceInitialized: true }, nowMs);
+  }
+  return notifications;
 }
 
 async function applyVuCoursesSyncSnapshot(
@@ -463,8 +457,12 @@ async function applyVuActionEventsSnapshot(
       byCmid.set(item.cmid, item);
     }
 
+    const alertStart = alerts.length;
     const toUpsert: VuItemRecord[] = [];
-    for (const ev of courseEvents) {
+    // Match the course diff and process deadlines first, so a matching opening
+    // cannot turn one new activity into multiple deadline notifications.
+    const { dueByCmid, opensByCmid } = indexActionEventsByCmid(courseId, courseEvents);
+    for (const ev of [...dueByCmid.values(), ...opensByCmid.values()]) {
       const prev = byCmid.get(ev.cmid);
       const isOpen = ev.eventType === "open" || ev.eventType === "opens";
 
@@ -543,7 +541,7 @@ async function applyVuActionEventsSnapshot(
     }
 
     if (toUpsert.length > 0) {
-      await snapshots.upsertVuItems(toUpsert);
+      await snapshots.upsertVuItems(toUpsert, alerts.slice(alertStart));
     }
   }
 
@@ -607,21 +605,7 @@ async function applyVuCourseSnapshot(
     nowMs,
   });
 
-  await snapshots.upsertVuItems(diff.items);
-  if (course) {
-    await snapshots.markVuCourseChecked(courseId, true, nowMs);
-  } else {
-    await snapshots.upsertVuCourse({
-      courseId,
-      url: `https://vu.um.ac.ir/course/view.php?id=${encodeURIComponent(courseId)}`,
-      title: courseTitle,
-      isMuted: false,
-      initialized: true,
-      lastCheckedAt: nowMs,
-    });
-  }
-
-  return diff.events.map((ev) => {
+  const alerts = (course?.isMuted ? [] : diff.events).map((ev) => {
     const dueLine =
       ev.item.dueAt !== null
         ? `\n📅 مهلت: ${escapeTelegramHtml(formatJalaliDateTime(ev.item.dueAt))}`
@@ -636,6 +620,9 @@ async function applyVuCourseSnapshot(
     } else if (ev.type === "deadline_changed") {
       title = "🕒 <b>تغییر مهلت تکلیف/آزمون در VU</b>";
       dedupKey = `vu:event:deadline_changed:${ev.item.cmid}:${ev.item.dueAt ?? "null"}`;
+    } else if (ev.type === "grade_changed") {
+      title = "🎓 <b>ثبت یا تغییر نمرهٔ تکلیف در VU</b>";
+      dedupKey = `vu:event:grade_changed:${ev.item.cmid}:${ev.item.updatedAt}`;
     } else if (ev.type === "submission_changed") {
       title = "✅ <b>تغییر وضعیت تحویل در VU</b>";
     }
@@ -653,6 +640,21 @@ async function applyVuCourseSnapshot(
       ].join("\n"),
     };
   });
+
+  await snapshots.upsertVuItems(diff.items, alerts);
+  if (course) {
+    await snapshots.markVuCourseChecked(courseId, true, nowMs);
+  } else {
+    await snapshots.upsertVuCourse({
+      courseId,
+      url: `https://vu.um.ac.ir/course/view.php?id=${encodeURIComponent(courseId)}`,
+      title: courseTitle,
+      isMuted: false,
+      initialized: true,
+      lastCheckedAt: nowMs,
+    });
+  }
+  return alerts;
 }
 
 async function applyModuleSnapshot(
@@ -728,6 +730,8 @@ async function recordJobSuccess(
     module === "pooya_bundle"
       ? Object.keys(isRecord(data) ? data : {}).map((k) => "pooya_" + k)
       : [module.startsWith("vu_") ? "vu" : module];
+  if (module === "vu_action_events") sections.push("vu_action_events");
+  if (module === "vu_courses" || module === "vu_courses_sync") sections.push("vu_courses_sync");
   await repo.noteSuccess(sections, nowMs);
   if (module !== "pooya_bundle") return;
 
@@ -893,6 +897,7 @@ export async function executeDirectTick(params: {
   let alertsEmitted = 0;
 
   if (!params.forceModule) {
+    alertsEmitted += (await dispatchChanges(params.env.DB, params.repo, params.sendAlert, nowMs)).sent;
     const dueReminders = await collectDueReminders(params.repo, params.snapshots, nowMs);
     if (dueReminders.length > 0) {
       const dispatchRes = await dispatchPendingAlerts(
@@ -1150,11 +1155,8 @@ export async function executeDirectTick(params: {
         });
 
         if (jobAlerts.length > 0) {
-          const dispatchRes = await dispatchPendingAlerts(
-            params.repo,
-            jobAlerts,
-            params.sendAlert,
-            nowMs,
+          const dispatchRes = await dispatchChanges(
+            params.env.DB, params.repo, params.sendAlert, nowMs, jobAlerts,
           );
           alertsEmitted += dispatchRes.sent;
         }

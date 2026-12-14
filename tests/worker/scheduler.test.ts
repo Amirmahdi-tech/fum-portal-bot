@@ -80,6 +80,134 @@ describe("Scheduler: Reminders, Planner & Executor (Miniflare D1)", () => {
     snapshots = new SnapshotRepository(env.DB);
   });
 
+  it("does not send a deadline twice while another tick is waiting on Telegram", async () => {
+    const now = tehranMs(2026, 12, 14, 10, 0);
+    const batch: PendingAlert[] = [
+      { dedupKey: "vu:deadline:42:1:6h", category: "vu_deadline", text: "deadline", createdAt: now },
+    ];
+    let started!: () => void;
+    let resume!: () => void;
+    const sending = new Promise<void>((resolve) => { started = resolve; });
+    const blocked = new Promise<void>((resolve) => { resume = resolve; });
+    const first = dispatchPendingAlerts(repo, batch, async () => {
+      started();
+      await blocked;
+    }, now);
+    await sending;
+    const second = await dispatchPendingAlerts(repo, batch, async () => {}, now + 1);
+    resume();
+    expect(await first).toEqual({ sent: 1, skipped: 0, failed: 0 });
+    expect(second).toEqual({ sent: 0, skipped: 1, failed: 0 });
+  });
+
+  it("keeps a late Tuesday menu opening eligible after the empty-menu reminder", async () => {
+    const now = tehranMs(2026, 12, 15, 16, 5);
+    await repo.updateSettings({ foodInitialized: true }, now);
+    const backup = (await collectDueReminders(repo, snapshots, now)).filter(a => a.category === "pooya_food");
+    expect(backup).toHaveLength(1);
+    await dispatchPendingAlerts(repo, backup, async () => {}, now);
+    expect(await collectDueReminders(repo, snapshots, now + 5 * MIN_MS)).toHaveLength(0);
+
+    const later = now + 30 * MIN_MS;
+    const menu: FoodMenuDay[] = [{
+      jalaliDate: "1405/09/28", dayName: "شنبه", selfName: "سلف یاس", mealType: "ناهار",
+      items: [{ name: "جوجه کباب" }], updatedAt: later,
+    }];
+    const { alerts } = await ingestRelaySnapshot(repo, snapshots, {
+      jobKey: "pooya:tue_food", module: "pooya_food", ok: true, fetchedAt: later, data: { menu },
+    }, later);
+    expect(alerts[0]?.text).toContain("جوجه کباب");
+    expect((await dispatchPendingAlerts(repo, alerts, async () => {}, later)).sent).toBe(1);
+    expect(backup[0]?.text).not.toContain("باز شده");
+  });
+
+  it("chooses the actual VU deadline once, independently of the order of related calendar events", async () => {
+    const now = tehranMs(2026, 12, 14, 10, 0);
+    await snapshots.upsertVuCourse({
+      courseId: "8", url: "https://vu.um.ac.ir/course/view.php?id=8", title: "Math",
+      isMuted: false, initialized: true, lastCheckedAt: now,
+    });
+    const event = {
+      eventId: "1", cmid: "42", courseId: "8", courseName: "Math", moduleType: "assign",
+      title: "HW1", url: "https://vu.um.ac.ir/mod/assign/view.php?id=42",
+      dueAt: now + 4 * HOUR_MS, eventType: "due",
+    };
+    const events = [
+      { ...event, eventId: "2", eventType: "open", dueAt: now - HOUR_MS },
+      event,
+      { ...event, eventId: "3", eventType: "gradingdue", dueAt: now + 72 * HOUR_MS },
+    ];
+    const sync = (data: typeof events, fetchedAt: number) => ingestRelaySnapshot(repo, snapshots, {
+      jobKey: "vu:action_events", module: "vu_action_events", ok: true, fetchedAt, data,
+    }, fetchedAt);
+
+    const first = await sync(events, now);
+    expect(await snapshots.listVuItemsByCourse("8")).toMatchObject([
+      { cmid: "42", opensAt: now - HOUR_MS, dueAt: event.dueAt },
+    ]);
+    expect(first.alerts).toHaveLength(1);
+    const again = await sync([...events].reverse(), now + MIN_MS);
+    expect(again.alerts).toHaveLength(0);
+  });
+
+  it("does not treat an instructor grading date alone as a student submission deadline", async () => {
+    const now = tehranMs(2026, 12, 14, 10, 0);
+    await snapshots.upsertVuCourse({
+      courseId: "8", url: "https://vu.um.ac.ir/course/view.php?id=8", title: "Math",
+      isMuted: false, initialized: true, lastCheckedAt: now,
+    });
+    const grading = {
+      eventId: "3", cmid: "42", courseId: "8", courseName: "Math", moduleType: "assign",
+      title: "HW1", url: "https://vu.um.ac.ir/mod/assign/view.php?id=42",
+      dueAt: now + 72 * HOUR_MS, eventType: "gradingdue",
+    };
+    const result = await ingestRelaySnapshot(repo, snapshots, {
+      jobKey: "vu:action_events", module: "vu_action_events", ok: true, fetchedAt: now, data: [grading],
+    }, now);
+    expect(result.alerts).toHaveLength(0);
+    expect(await snapshots.listUpcomingVuDeadlines(now)).toHaveLength(0);
+  });
+
+  it.each([
+    ["manual:pooya_schedule", "pooya_schedule"],
+    ["manual:pooya_attendance", "pooya_attendance"],
+    ["pooya:grades", "pooya_grades"],
+    ["pooya:tue_food", "pooya_food"],
+  ] as const)("honors a Telegram-queued %s once after switching to DIRECT", async (jobKey, module) => {
+    const now = tehranMs(2026, 12, 14, 13, 0);
+    await repo.updateSettings({ transportMode: "PULL_RELAY" }, now);
+    await repo.upsertJob({
+      jobKey, module, targetId: null, nextRunAt: now, lastRunAt: now - MIN_MS,
+      lastStatus: "queued", consecutiveFailures: 0,
+    });
+    const matching = async (at: number) => (await planDuePortalJobs(repo, snapshots, at))
+      .filter(j => j.jobKey === jobKey && j.module === module);
+    expect(await matching(now)).toHaveLength(0);
+    await repo.updateSettings({ transportMode: "DIRECT" }, now);
+    expect(await matching(now - 1)).toHaveLength(0);
+    expect(await matching(now)).toHaveLength(1);
+    await repo.markJobResult(jobKey, module, null, now + 30 * MIN_MS, "ok", false, now);
+    expect(await matching(now + MIN_MS)).toHaveLength(0);
+  });
+
+  it("detects teacher and building changes even when room numbers match", async () => {
+    const now = tehranMs(2026, 12, 14, 14, 0);
+    const slot: ScheduleSlot = {
+      id: "101_0_08:00_all", pooyaKey: "101", courseName: "Math", dayOfWeek: 0,
+      startTime: "08:00", endTime: "10:00", room: "204", locationFull: "Building A, 204",
+      weekType: "all", teacher: "First",
+    };
+    const sync = (next: ScheduleSlot, fetchedAt: number) => ingestRelaySnapshot(repo, snapshots, {
+      jobKey: "manual:pooya_schedule", module: "pooya_schedule", ok: true, fetchedAt, data: [next],
+    }, fetchedAt);
+    expect((await sync(slot, now)).alerts).toHaveLength(0);
+    const moved = { ...slot, locationFull: "Building B, 204" };
+    const changed = { ...moved, teacher: "Second" };
+    expect((await sync(moved, now + MIN_MS)).alerts).toHaveLength(1);
+    expect((await sync(changed, now + 2 * MIN_MS)).alerts).toHaveLength(1);
+    expect((await sync(changed, now + 3 * MIN_MS)).alerts).toHaveLength(0);
+  });
+
   it("sends a class reminder once before a matching class and respects pause, quiet hours and parity", async () => {
     const now = tehranMs(2026, 12, 14, 9, 45);
     await snapshots.replacePooyaSchedule([
@@ -1033,9 +1161,10 @@ describe("Scheduler: Reminders, Planner & Executor (Miniflare D1)", () => {
 
   it("13. preserves per-scope lastOkAt for untouched and AUTH_FAILED scopes in executeDirectTick", async () => {
     const encKey = makeBase64Key(0x66);
-    const t0 = tehranMs(2026, 12, 14, 9, 0);
-    const t1 = tehranMs(2026, 12, 14, 10, 0);
-    const t2 = tehranMs(2026, 12, 14, 11, 0);
+    // HTTP cookie expiry uses the wall clock, even when the tick receives nowMs.
+    const t0 = Date.now();
+    const t1 = t0 + HOUR_MS;
+    const t2 = t1 + HOUR_MS;
 
     await repo.saveEncryptedSession(
       "pooya",

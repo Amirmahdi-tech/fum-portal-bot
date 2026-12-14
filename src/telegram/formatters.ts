@@ -102,16 +102,22 @@ function normalizeHttpUrl(url: string): string | null {
   }
 }
 
-/**
- * Builds a Google Calendar event template URL spanning `[dueAt - 1h, dueAt]` in UTC.
- */
+export function quizStart(item: VuItemRecord): number | null {
+  const { moduleType, opensAt, dueAt } = item;
+  return moduleType === "quiz" && opensAt !== null && opensAt > 0 && dueAt !== null && opensAt < dueAt
+    ? opensAt
+    : null;
+}
+
+/** Use a known quiz window, otherwise reserve the hour before the deadline. */
 export function buildGoogleCalendarUrl(params: {
   title: string;
   courseTitle: string;
   dueAt: number;
+  startsAt?: number | null;
   url: string;
 }): string {
-  const startMs = params.dueAt - HOUR_MS;
+  const startMs = params.startsAt ?? params.dueAt - HOUR_MS;
   const endMs = params.dueAt;
   const normalizedUrl = normalizeHttpUrl(params.url);
   const gcal = new URL("https://calendar.google.com/calendar/render");
@@ -147,6 +153,7 @@ export function alertKeyboard(category: string, dedupKey = ""): InlineKeyboardMa
     weekly_schedule: button("هفتهٔ بعد", "cmd:schedule:next"),
     vu_course: button("تکالیف", "cmd:deadlines"),
     vu_deadline: button("دیدن مهلت‌ها", "cmd:deadlines"),
+    vu_quiz_open: button("دیدن مهلت‌ها", "cmd:deadlines"),
     circuit_breaker: button("بررسی اتصال", "adm:transport"),
   };
   return {
@@ -235,14 +242,14 @@ export function formatTodayBrief(params: {
 
   lines.push("", "<b>⏰ مهلت‌های فوری (۲۴ ساعت آینده):</b>");
   if (params.deadlineNote) lines.push(params.deadlineNote);
-  else if (params.urgentDeadlines.length > 0) {
+  if (params.urgentDeadlines.length > 0) {
     for (const item of params.urgentDeadlines) {
       const rem = item.dueAt !== null ? formatRemainingTimeFa(item.dueAt - params.nowMs) : "نامشخص";
       lines.push(
         `• 🔴 <b>${escapeTelegramHtml(item.title)}</b> (${escapeTelegramHtml(item.courseTitle)}) — ${escapeTelegramHtml(rem)}`,
       );
     }
-  } else {
+  } else if (!params.deadlineNote) {
     lines.push("• مهلت فوری در ۲۴ ساعت آینده وجود ندارد.");
   }
 
@@ -477,6 +484,7 @@ export function formatDeadlines(
       }
     }
 
+    const startsAt = quizStart(item);
     const dueLabel = item.dueAt !== null ? escapeTelegramHtml(formatJalaliDateTime(item.dueAt)) : "نامشخص";
     const remainingLabel =
       item.dueAt !== null ? escapeTelegramHtml(formatRemainingTimeFa(item.dueAt - nowMs)) : "نامشخص";
@@ -486,6 +494,7 @@ export function formatDeadlines(
       "",
       `${badge} <b>${escapeTelegramHtml(item.title)}</b>`,
       `• درس: ${escapeTelegramHtml(item.courseTitle)}`,
+      ...(startsAt !== null ? ["• شروع آزمون: " + formatJalaliDateTime(startsAt)] : []),
       `• مهلت: ${dueLabel} (${remainingLabel})`,
       `• وضعیت: ${statusText}`,
     );
@@ -504,6 +513,7 @@ export function formatDeadlines(
           url: buildGoogleCalendarUrl({
             title: item.title,
             courseTitle: item.courseTitle,
+            startsAt,
             dueAt: item.dueAt,
             url: normalizedUrl,
           }),

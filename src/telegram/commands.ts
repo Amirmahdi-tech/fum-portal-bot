@@ -9,6 +9,7 @@ import {
 } from "../lib/jalali";
 import { escapeTelegramHtml as html } from "../lib/text";
 import { filterScheduleForDay } from "../portal/pooya/schedule";
+import { vuCoverage } from "../portal/vu/coverage";
 import { getNextWeekJalaliRange, resolveCurrentParity } from "../scheduler/reminders";
 import type { InlineKeyboardButton, InlineKeyboardMarkup, TelegramClient } from "./api";
 import {
@@ -123,11 +124,12 @@ export async function handleStudentCommand(
   switch (view) {
     case "menu":
     case "today": {
-      const [term, slots, res, upcoming] = await Promise.all([
+      const [term, slots, res, upcoming, courses] = await Promise.all([
         snapshots.getPooyaTermState(),
         snapshots.listPooyaSchedule(),
         snapshots.getFoodReservationByDate(tehran.jalaliDateStr),
-        snapshots.listUpcomingVuDeadlines(nowMs),
+        settings.enabledModules.vu ? snapshots.listUpcomingVuDeadlines(nowMs) : [],
+        settings.enabledModules.vu ? snapshots.listVuCourses(false) : [],
       ]);
       const parity = resolveCurrentParity(settings, term, nowMs);
       const classes = parity
@@ -149,11 +151,8 @@ export async function handleStudentCommand(
           : !res && !settings.foodInitialized && !sync.pooya_food
             ? "ناهار هنوز بررسی نشده."
             : "";
-      const unknownVu = !settings.enabledModules.vu
-        ? "بررسی تکالیف خاموشه."
-        : !upcoming.length && !sync.vu
-          ? "تکالیف هنوز بررسی نشده."
-          : "";
+      const coverage = vuCoverage(settings, courses, sync, nowMs);
+      const vuNote = coverage.partial ? coverage.text : "";
       const unsure = !parity && slots.some((s) => s.weekType !== "all" && s.dayOfWeek === tehran.dayOfWeek);
       const minute = tehran.hour * 60 + tehran.minute;
       const highlight = classHighlight(classes, minute);
@@ -166,11 +165,11 @@ export async function handleStudentCommand(
           highlight: classes.length && !unknownClasses ? highlight : undefined,
           todaySlots: unknownClasses ? [] : classes,
           todayLunch: unknownFood ? null : lunch,
-          urgentDeadlines: unknownVu ? [] : p.items,
+          urgentDeadlines: p.items,
           scheduleNote:
             unknownClasses || (unsure ? "زوج و فرد مشخص نیست. فقط کلاس‌های ثابت نمایش داده می‌شن." : ""),
           foodNote: unknownFood,
-          deadlineNote: unknownVu,
+          deadlineNote: vuNote,
         });
         return reply(text + stale("pooya_schedule"), [
           ...p.rows,
@@ -191,20 +190,17 @@ export async function handleStudentCommand(
           (unknownFood ||
             (lunch ? "ناهار · " + html(lunch.foodName) + "، رزرو شده" : "برای امروز ناهار رزرو نکردی.")),
         "⏳ " +
-          (unknownVu ||
-            (next
-              ? html(next.title.slice(0, 85)) +
-                " · " +
-                formatRemainingTimeFa(next.dueAt! - nowMs) +
-                " فرصت داری"
-              : "کار تحویل‌نشده‌ای در پیش نیست.")),
+          (next
+            ? html(next.title.slice(0, 85)) + " · " + formatRemainingTimeFa(next.dueAt! - nowMs) + " فرصت داری"
+            : vuNote || "در فهرست فعلی کار تحویل‌نشده‌ای نیست."),
+        ...(next && vuNote ? [vuNote] : []),
         "",
         settings.botState === "PAUSED"
           ? "بررسی خودکار خاموشه."
           : settings.circuitState === "OPEN"
             ? "اتصال به دانشگاه نیاز به بررسی داره."
             : latest
-              ? "آخرین دریافت · " +
+              ? "آخرین دریافت ربات · " +
                 (nowMs - latest < 60000
                   ? "همین الان"
                   : nowMs - latest < 3600000
@@ -214,7 +210,6 @@ export async function handleStudentCommand(
         ...[
           ["pooya_schedule", "کلاس"],
           ["pooya_food", "غذا"],
-          ["vu", "تکالیف"],
         ].flatMap(([key, label]) => (stale(key!) ? [label + " · " + stale(key!).trim()] : [])),
       ].join("\n");
       const menu = formatWelcomeMenu(text);
@@ -328,8 +323,12 @@ export async function handleStudentCommand(
       );
     }
     case "deadlines": {
-      const list = await snapshots.listUpcomingVuDeadlines(nowMs);
-      if (!list.length && !sync.vu) return missing("تکالیف و آزمون‌ها", "vu");
+      if (!settings.enabledModules.vu) return reply(vuCoverage(settings, [], sync, nowMs).text);
+      const [list, courses] = await Promise.all([
+        snapshots.listUpcomingVuDeadlines(nowMs),
+        snapshots.listVuCourses(false),
+      ]);
+      const coverage = vuCoverage(settings, courses, sync, nowMs);
       const done = sub === "done";
       const filtered = list.filter((i) => (i.submissionStatus === "submitted") === done);
       const p = pageOf(filtered, page, 4, "cmd:" + route);
@@ -342,9 +341,14 @@ export async function handleStudentCommand(
         (filtered.length
           ? data.text
           : done
-            ? "تکلیف تحویل‌شده‌ای با مهلت آینده نداری."
-            : "کار تحویل‌نشده‌ای در پیش نیست.") + stale("vu"),
-        [tabs, ...(data.replyMarkup?.inline_keyboard.slice(0, -1) ?? []), ...p.rows],
+            ? "در فهرست فعلی تکلیف تحویل‌شده‌ای با مهلت آینده نیست."
+            : "در فهرست فعلی کار تحویل‌نشده‌ای نیست.") + "\n\n" + coverage.text,
+        [
+          tabs,
+          ...(data.replyMarkup?.inline_keyboard.slice(0, -1) ?? []),
+          ...p.rows,
+          ...(!list.length && coverage.partial ? [[button("همگام‌سازی", "adm:sync:vu")]] : []),
+        ],
       );
     }
     default:

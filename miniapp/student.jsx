@@ -288,7 +288,7 @@ function Today({ go, show, data }) {
           </button>
         </section>
       )}
-      {Array.from(new Set(["week", "food", "todo"].map((k) => data.notes[k]).filter(Boolean))).map((text) => (
+      {Array.from(new Set(["week", "food", "todoWarning"].map((k) => data.notes[k]).filter(Boolean))).map((text) => (
         <Note key={text} text={text} />
       ))}
       <h2>
@@ -417,6 +417,7 @@ function Detail({ item, close, go }) {
           pairs={[
             ["درس", t.course],
             ["نوع فعالیت", t.type],
+            ...(t.opens ? [["شروع آزمون", t.opens]] : []),
             ["مهلت", t.deadline],
             ["وضعیت در VU", t.status],
             ...(!t.done ? [["فرصت باقی‌مانده", t.remaining]] : []),
@@ -611,7 +612,7 @@ function App({ name, load, manage, fail }) {
               <ArrowClockwise size={16} />
               {busy ? "در حال تازه‌سازی…" : error ? "تلاش دوباره" : "تازه‌سازی"}
             </button>
-            {data?.latest && <span>آخرین دریافت {data.latest}</span>}
+            {data?.latest && screen !== "todo" && <span>آخرین دریافت ربات {data.latest}</span>}
           </footer>
         )}
       </main>

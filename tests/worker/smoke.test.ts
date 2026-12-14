@@ -18,6 +18,7 @@ const EXPECTED_TABLES = [
   "pooya_grades",
   "pooya_attendance",
   "sent_alerts",
+  "alert_outbox",
   "runtime_logs",
   "portal_account",
   "account_change",
@@ -31,7 +32,7 @@ describe("Worker smoke test", () => {
     await applyTestMigrations(env.DB);
   });
 
-  it("applies baseline and panel migrations", async () => {
+  it("applies the baseline, panel and outbox migrations", async () => {
     const result = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'd1_migrations' ORDER BY name",
     ).all<{ name: string }>();

@@ -1,4 +1,6 @@
+import { stageAlerts } from "./outbox";
 import type {
+  PendingAlert,
   AttendanceCourseRecord,
   AttendanceSessionDetail,
   FoodMenuDay,
@@ -32,6 +34,7 @@ interface VuItemRow {
   opens_at: number | null;
   due_at: number | null;
   submission_status: string;
+  grade_hash?: string | null;
   content_hash: string;
   first_seen_at: number;
   updated_at: number;
@@ -147,6 +150,7 @@ function mapVuItem(row: VuItemRow): VuItemRecord {
     opensAt: row.opens_at,
     dueAt: row.due_at,
     submissionStatus: normalizeSubmissionStatus(row.submission_status),
+    ...(row.grade_hash != null && { gradeHash: row.grade_hash }),
     contentHash: row.content_hash,
     firstSeenAt: row.first_seen_at,
     updatedAt: row.updated_at,
@@ -229,7 +233,7 @@ export class SnapshotRepository {
     const res = await this.db
       .prepare(
         `SELECT cmid, course_id, module_type, title, url, opens_at, due_at,
-                submission_status, content_hash, first_seen_at, updated_at
+                submission_status, grade_hash, content_hash, first_seen_at, updated_at
          FROM vu_items
          WHERE course_id = ?
          ORDER BY CASE WHEN due_at IS NULL THEN 1 ELSE 0 END ASC,
@@ -266,7 +270,27 @@ export class SnapshotRepository {
     }));
   }
 
-  async upsertVuItems(items: VuItemRecord[]): Promise<void> {
+  async listUpcomingVuQuizOpenings(
+    fromMs: number,
+    throughMs: number,
+  ): Promise<Array<VuItemRecord & { courseTitle: string }>> {
+    const rows = await this.db
+      .prepare(
+        `SELECT i.cmid, i.course_id, i.module_type, i.title, i.url, i.opens_at, i.due_at,
+                i.submission_status, i.content_hash, i.first_seen_at, i.updated_at,
+                c.title AS course_title
+         FROM vu_items i JOIN vu_courses c ON c.course_id = i.course_id
+         WHERE c.is_muted = 0 AND i.module_type = 'quiz' AND i.submission_status <> 'submitted'
+           AND i.opens_at > ? AND i.opens_at <= ?
+           AND (i.due_at IS NULL OR i.due_at > i.opens_at)
+         ORDER BY i.opens_at ASC, i.cmid ASC`,
+      )
+      .bind(fromMs, throughMs)
+      .all<VuDeadlineRow>();
+    return rows.results.map((row) => ({ ...mapVuItem(row), courseTitle: row.course_title }));
+  }
+
+  async upsertVuItems(items: VuItemRecord[], alerts: PendingAlert[] = []): Promise<void> {
     if (items.length === 0) {
       return;
     }
@@ -276,10 +300,10 @@ export class SnapshotRepository {
         .prepare(
           `INSERT INTO vu_items (
              cmid, course_id, module_type, title, url,
-             opens_at, due_at, submission_status, content_hash,
+             opens_at, due_at, submission_status, grade_hash, content_hash,
              first_seen_at, updated_at
            )
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(cmid) DO UPDATE SET
              course_id = excluded.course_id,
              module_type = excluded.module_type,
@@ -288,6 +312,7 @@ export class SnapshotRepository {
              opens_at = excluded.opens_at,
              due_at = excluded.due_at,
              submission_status = excluded.submission_status,
+             grade_hash = COALESCE(excluded.grade_hash, vu_items.grade_hash),
              content_hash = excluded.content_hash,
              updated_at = excluded.updated_at`,
         )
@@ -300,13 +325,14 @@ export class SnapshotRepository {
           item.opensAt,
           item.dueAt,
           item.submissionStatus,
+          item.gradeHash ?? null,
           item.contentHash,
           item.firstSeenAt,
           item.updatedAt,
         ),
     );
 
-    await this.db.batch(statements);
+    await this.db.batch([...stageAlerts(this.db, alerts, items[0]!.courseId), ...statements]);
   }
 
   async getPooyaTermState(): Promise<PooyaTermInfo | null> {
@@ -379,7 +405,7 @@ export class SnapshotRepository {
     }));
   }
 
-  async replacePooyaSchedule(slots: ScheduleSlot[]): Promise<void> {
+  async replacePooyaSchedule(slots: ScheduleSlot[], alerts: PendingAlert[] = []): Promise<void> {
     const deleteStmt = this.db.prepare("DELETE FROM pooya_schedule");
     const insertStmts = slots.map((slot) =>
       this.db
@@ -404,7 +430,7 @@ export class SnapshotRepository {
         ),
     );
 
-    await this.db.batch([deleteStmt, ...insertStmts]);
+    await this.db.batch([...stageAlerts(this.db, alerts), deleteStmt, ...insertStmts]);
   }
 
   async listFoodMenu(fromJalaliDate?: string): Promise<FoodMenuDay[]> {
@@ -435,7 +461,7 @@ export class SnapshotRepository {
     }));
   }
 
-  async upsertFoodMenu(days: FoodMenuDay[]): Promise<void> {
+  async upsertFoodMenu(days: FoodMenuDay[], alerts: PendingAlert[] = []): Promise<void> {
     if (days.length === 0) {
       return;
     }
@@ -464,7 +490,7 @@ export class SnapshotRepository {
         ),
     );
 
-    await this.db.batch(statements);
+    await this.db.batch([...stageAlerts(this.db, alerts), ...statements]);
   }
 
   async listFoodReservations(fromJalaliDate?: string): Promise<FoodReservationDay[]> {
@@ -591,7 +617,7 @@ export class SnapshotRepository {
     }));
   }
 
-  async upsertPooyaGrades(items: PooyaGradeItem[]): Promise<void> {
+  async upsertPooyaGrades(items: PooyaGradeItem[], alerts: PendingAlert[] = []): Promise<void> {
     if (items.length === 0) {
       return;
     }
@@ -627,7 +653,7 @@ export class SnapshotRepository {
         ),
     );
 
-    await this.db.batch(statements);
+    await this.db.batch([...stageAlerts(this.db, alerts), ...statements]);
   }
 
   async listPooyaAttendance(): Promise<AttendanceCourseRecord[]> {
@@ -651,7 +677,7 @@ export class SnapshotRepository {
     }));
   }
 
-  async upsertPooyaAttendance(records: AttendanceCourseRecord[]): Promise<void> {
+  async upsertPooyaAttendance(records: AttendanceCourseRecord[], alerts: PendingAlert[] = []): Promise<void> {
     if (records.length === 0) {
       return;
     }
@@ -683,6 +709,6 @@ export class SnapshotRepository {
         ),
     );
 
-    await this.db.batch(statements);
+    await this.db.batch([...stageAlerts(this.db, alerts), ...statements]);
   }
 }

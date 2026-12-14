@@ -139,8 +139,8 @@ function formatFoodMenuDaysLines(days: readonly FoodMenuDay[]): string[] {
 }
 
 /**
- * Builds the shared Tuesday food-open alert (`pooya:food:tue_open:<startJalali>`)
- * used by both Tuesday instant polling and the 16:00 backup reminder.
+ * Only a visible menu shares the opening key with instant polling. An empty
+ * backup reminder must not suppress the menu if it appears later.
  */
 export function buildTuesdayFoodOpenAlert(
   menuDays: readonly FoodMenuDay[],
@@ -149,7 +149,9 @@ export function buildTuesdayFoodOpenAlert(
 ): PendingAlert {
   const lines = [
     "🍽️ <b>یادآوری رزرو غذای هفته آینده (سلف یاس)</b>",
-    `منوی ناهار هفته آینده از تاریخ <code>${escapeTelegramHtml(nextWeekStartJalali)}</code> بررسی/باز شده است.`,
+    menuDays.length > 0
+      ? `منوی ناهار هفته آینده از تاریخ <code>${escapeTelegramHtml(nextWeekStartJalali)}</code> دریافت شد.`
+      : "هنوز منوی هفتهٔ آینده در اطلاعات ربات دیده نمی‌شود.",
   ];
   if (menuDays.length > 0) {
     lines.push("", "<b>برنامه ناهار سلف یاس:</b>", ...formatFoodMenuDaysLines(menuDays));
@@ -157,11 +159,35 @@ export function buildTuesdayFoodOpenAlert(
     lines.push("لطفاً در سامانه پویا وضعیت رزرو غذای هفته آینده را بررسی کنید.");
   }
   return {
-    dedupKey: `pooya:food:tue_open:${nextWeekStartJalali}`,
+    dedupKey: `pooya:food:${menuDays.length > 0 ? "tue_open" : "tue_check"}:${nextWeekStartJalali}`,
     category: "pooya_food",
     text: lines.join("\n"),
     parseMode: "HTML",
     createdAt: nowMs,
+  };
+}
+
+const QUIZ_LEAD_MS = 15 * 60_000;
+
+function buildQuizOpeningAlert(item: VuItemRecord & { courseTitle: string }, nowMs: number): PendingAlert {
+  const opensAt = item.opensAt!;
+  const lines = [
+    "⏰ <b>" + toPersianDigits(formatRemainingTimeFa(opensAt - nowMs)) + " تا شروع آزمون</b>",
+    "📚 درس: <b>" + escapeTelegramHtml(item.courseTitle) + "</b>",
+    "📝 آزمون: <b>" + escapeTelegramHtml(item.title) + "</b>",
+    "شروع: " + formatJalaliDateTime(opensAt),
+  ];
+  if (item.dueAt !== null) lines.push("پایان: " + formatJalaliDateTime(item.dueAt));
+  if (/^\d+$/.test(item.cmid)) {
+    lines.push('🔗 <a href="https://vu.um.ac.ir/mod/quiz/view.php?id=' + item.cmid + '">مشاهده در VU</a>');
+  }
+  return {
+    dedupKey: `vu:quiz_open:${item.cmid}:${opensAt}`,
+    category: "vu_quiz_open",
+    urgent: true,
+    parseMode: "HTML",
+    createdAt: nowMs,
+    text: lines.join("\n"),
   };
 }
 
@@ -316,9 +342,22 @@ export async function collectDueReminders(
 
   const upcomingDeadlines = settings.enabledModules.vu ? await snapshots.listUpcomingVuDeadlines(nowMs) : [];
 
-  // 1. VU multi-stage deadline reminders
+  // 1. An opening can be known before a closing time exists. While a quiz
+  // is about to open, one alert with both times replaces competing due alerts.
   if (settings.enabledModules.vu) {
-    candidates.push(...buildVuDeadlineAlerts(upcomingDeadlines, settings.deadlineStagesHours, nowMs));
+    const opening =
+      settings.botState === "ACTIVE"
+        ? await snapshots.listUpcomingVuQuizOpenings(nowMs, nowMs + QUIZ_LEAD_MS)
+        : [];
+    const openingIds = new Set(opening.map((item) => item.cmid));
+    candidates.push(...opening.map((item) => buildQuizOpeningAlert(item, nowMs)));
+    candidates.push(
+      ...buildVuDeadlineAlerts(
+        upcomingDeadlines.filter((item) => !openingIds.has(item.cmid)),
+        settings.deadlineStagesHours,
+        nowMs,
+      ),
+    );
   }
 
   const inMorningWindow = isWithinTimeWindow(tehran, settings.morningBriefTime, 20);
@@ -499,15 +538,15 @@ export async function dispatchPendingAlerts(
       continue;
     }
 
-    // Two overlapping cron invocations can both see a class as due before Telegram replies.
-    const owner = alert.category === "class" ? crypto.randomUUID() : null;
+    // Any two overlapping ticks can see the same alert before Telegram replies.
+    const owner = crypto.randomUUID();
     const lock = "send:" + alert.dedupKey;
-    if (owner && !(await repo.acquireLock(lock, owner, 90_000, nowMs))) {
+    if (!(await repo.acquireLock(lock, owner, 90_000, nowMs))) {
       skipped += 1;
       continue;
     }
     try {
-      if (owner && (await repo.hasAlertDedup(alert.dedupKey))) {
+      if (await repo.hasAlertDedup(alert.dedupKey)) {
         skipped += 1;
         continue;
       }
@@ -517,7 +556,7 @@ export async function dispatchPendingAlerts(
     } catch {
       failed += 1;
     } finally {
-      if (owner) await repo.releaseLock(lock, owner);
+      await repo.releaseLock(lock, owner);
     }
   }
 

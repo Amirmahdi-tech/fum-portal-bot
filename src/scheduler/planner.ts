@@ -371,21 +371,25 @@ export async function planDuePortalJobs(
     }
   }
 
-  // A D1 operator can request a one-off read without a public trigger endpoint.
-  // Use only known modules and let markJobResult consume the queue status.
+  // Both Telegram relay requests and manual D1 requests may survive a
+  // switch to DIRECT. Consume one known, due queue key at a time.
   if (settings.transportMode === "DIRECT") {
     const modules = [
-      ["pooya_schedule", settings.enabledModules.pooyaSchedule],
-      ["pooya_grades", settings.enabledModules.pooyaGrades],
-      ["pooya_food", settings.enabledModules.pooyaFood],
-      ["pooya_attendance", settings.enabledModules.pooyaAttendance],
+      ["pooya_schedule", settings.enabledModules.pooyaSchedule, "manual:pooya_schedule"],
+      ["pooya_grades", settings.enabledModules.pooyaGrades, "pooya:grades"],
+      ["pooya_grades", settings.enabledModules.pooyaGrades, "manual:pooya_grades"],
+      ["pooya_food", settings.enabledModules.pooyaFood, "pooya:tue_food"],
+      ["pooya_food", settings.enabledModules.pooyaFood, "manual:pooya_food"],
+      ["pooya_attendance", settings.enabledModules.pooyaAttendance, "manual:pooya_attendance"],
     ] as const;
-    for (const [module, enabled] of modules) {
-      const jobKey = `manual:${module}`;
+    for (const [module, enabled, jobKey] of modules) {
       const job = jobsByKey.get(jobKey);
-      if (!enabled || job?.module !== module || job.lastStatus !== "queued_manual" ||
-          job.nextRunAt > nowMs || planned.some(p => p.module === module) ||
-          bundleSubTasks.some(task => module === `pooya_${task}`)) continue;
+      if (
+        !enabled || job?.module !== module ||
+        (job.lastStatus !== "queued_manual" && job.lastStatus !== "queued") ||
+        job.nextRunAt > nowMs || planned.some(p => p.module === module) ||
+        bundleSubTasks.some(task => module === `pooya_${task}`)
+      ) continue;
       planned.unshift({ jobKey, module, targetId: null, reason: "manual_queued" });
       break;
     }

@@ -184,6 +184,8 @@ export interface VuItemRecord {
   opensAt: number | null;
   dueAt: number | null;
   submissionStatus: SubmissionStatus;
+  /** Missing until an assignment index has been observed; "" means ungraded. */
+  gradeHash?: string;
   contentHash: string;
   firstSeenAt: number;
   updatedAt: number;

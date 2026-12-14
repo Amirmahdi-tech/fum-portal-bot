@@ -50,9 +50,10 @@ const data = {
   today: 2,
   minute: 565,
   date: "دوشنبه، ۲۳ آذر ۱۴۰۵",
-  notes: {},
+  notes: { todo: "در ۱۵ دقیقهٔ اخیر، ۱ از ۳ درس فعال بررسی شد · تقویم: زمان بررسی ثبت نشده" },
+  latest: "۲۳ آذر، ۰۹:۴۵",
   limit: 3,
-  tasks: [task, { ...task, name: "تمرین قبل", done: true }],
+  tasks: [task, { ...task, name: "تمرین قبل", done: true, type: "آزمون", opens: "۲۳ آذر، ۱۰:۰۰" }],
   grades: [{ name: "ریاضی", grades: [["تمرین", "۱۸ از ۲۰"]] }],
   attendance: [{ name: "مبانی", total: 14, dates: ["۱۶ آذر"], count: 2 }],
 };
@@ -134,9 +135,13 @@ try {
   await click("نمایش کل هفته");
   await click("بستن");
   await click("تکالیف");
+  await visible(data.notes.todo);
+  assert.equal(await page.locator("footer span").count(), 0);
+  await width(320, 710);
   await click("تحویل شده");
   await visible("تمرین قبل");
   await page.locator(".row").first().click();
+  await visible("۲۳ آذر، ۱۰:۰۰");
   assert.equal(await page.locator("dialog a").count(), 2);
   await click("بستن");
   await click("تغذیه");
