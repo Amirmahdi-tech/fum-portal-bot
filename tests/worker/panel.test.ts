@@ -115,6 +115,59 @@ describe("personal panel", () => {
       "UPDATE portal_account SET version='0',device_id=NULL,direct_secret=NULL,updated_at=NULL",
     ).run();
   });
+  it("isolates the planner grant, versioned backups and account resets", async () => {
+    expect((await post("admin/planner-key", { action: "issue" })).status).toBe(401);
+    await enter();
+    const issue = async () => String((await post("admin/planner-key", { action: "issue" })).body.token);
+    const key = await issue();
+    const call = (secret: string, path = "", payload?: unknown, rev = 0) =>
+      handleFetchRequest(
+        new Request(base + "/api/planner" + path, {
+          method: payload ? "PUT" : "GET",
+          headers: { authorization: "Bearer " + secret, "If-Match": JSON.stringify(String(rev)) },
+          body: payload ? JSON.stringify(payload) : undefined,
+        }),
+        runtime,
+        createExecutionContext(),
+        { nowMs: now },
+      );
+    expect((await call(token)).status).toBe(401);
+    await new SnapshotRepository(env.DB).replacePooyaSchedule([
+      {
+        id: "7_2_09:00_odd",
+        pooyaKey: "7",
+        courseName: "math",
+        dayOfWeek: 2,
+        startTime: "09:00",
+        endTime: "10:30",
+        teacher: null,
+        room: null,
+        locationFull: null,
+        weekType: "odd",
+      },
+    ]);
+    const data = await (await call(key)).json<Record<string, unknown>>();
+    expect(data.classes).toMatchObject([{ courseName: "math", weekType: "odd" }]);
+    expect(data).not.toHaveProperty("grades");
+    expect(JSON.stringify(data)).not.toContain("existing");
+    const doc = { format: "darsbarg-1", plan: { tasks: [], campus: { note: "private sample" } } };
+    expect((await call(key, "/backup", doc)).status).toBe(200);
+    expect((await call(key, "/backup", doc)).status).toBe(409);
+    expect((await call(key, "/backup", doc, 1)).status).toBe(200);
+    expect(await (await call(key, "/backup")).json()).toMatchObject({ revision: 2, data: doc });
+    expect(await env.DB.prepare("SELECT ciphertext FROM planner_backup").first("ciphertext")).not.toContain(
+      "private sample",
+    );
+    const second = await issue();
+    expect((await call(key)).status).toBe(401);
+    await post("admin/planner-key", { action: "revoke" });
+    expect((await call(second)).status).toBe(401);
+    const third = await issue();
+    now += 31 * 86400000;
+    expect((await call(third)).status).toBe(401);
+    await env.DB.prepare("UPDATE portal_account SET version='change'").run();
+    expect(await env.DB.prepare("SELECT * FROM planner_backup").first()).toBeNull();
+  });
   it("rejects other users, forged, stale, cross-origin and replayed launches, and expired access", async () => {
     expect((await post("admin/student", {})).status).toBe(401);
     expect((await post("admin/status", {})).status).toBe(401);

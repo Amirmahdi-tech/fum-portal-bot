@@ -1,3 +1,4 @@
+import { plannerApi } from "./panel/planner";
 import { adminApi, panelFailure, panelJSON } from "./panel/api";
 import {
   cleanupPanel,
@@ -478,6 +479,9 @@ export async function handleFetchRequest(
       }),
     );
 
+    if (pathname === "/api/planner" || pathname === "/api/planner/backup") {
+      return plannerApi(request, env, nowMs, readBoundedBody).catch(panelFailure);
+    }
     if (pathname.startsWith("/api/admin/")) {
       const body = await readBoundedBody(request, 16_384);
       if (!body.ok) return panelJSON({ error: "INVALID" }, body.status);

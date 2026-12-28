@@ -470,3 +470,15 @@ code {
   color: var(--danger);
   font-size: 13px;
 }
+
+#plannerCode {
+  box-sizing: border-box;
+  width: 100%;
+  margin-block: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  font: 14px/1.5 monospace;
+  user-select: all;
+}
+#revokePlanner { margin-top: 8px; }
+#plannerCode { background: var(--surface); color: var(--ink); border: 1px solid var(--line); }

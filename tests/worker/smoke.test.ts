@@ -23,6 +23,8 @@ const EXPECTED_TABLES = [
   "portal_account",
   "account_change",
   "panel_sessions",
+  "planner_access",
+  "planner_backup",
   "relay_devices",
   "sync_success",
 ] as const;
