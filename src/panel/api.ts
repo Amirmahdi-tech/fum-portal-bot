@@ -1,3 +1,4 @@
+import { plannerKey } from "./planner";
 import { BotRepository } from "../db/repository";
 import { sanitizeErrorMessage } from "../lib/text";
 import type { RuntimeLogRow } from "../types/domain";
@@ -95,6 +96,9 @@ export async function adminApi(
   const db = env.DB;
   const repo = new BotRepository(db);
   switch (path) {
+    case "planner-key":
+      if(body.action!=="issue" && body.action!=="revoke") return panelJSON({},400);
+      return panelJSON(await plannerKey(env,now,body.action==="revoke"));
     case "student":
       return panelJSON(await studentView(repo, db, now));
     case "status": {

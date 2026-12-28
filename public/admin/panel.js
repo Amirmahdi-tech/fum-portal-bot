@@ -83,6 +83,7 @@ function notice(text, bad = false) {
 function fail(error) {
   if (error.message === "REOPEN") {
     bearer = null;
+    $("plannerCode").value = "";
     clearTimeout(expiryTimer);
     student?.destroy();
     student = null;
@@ -393,3 +394,24 @@ $("refreshBtn").onclick = async () => {
   }
 };
 start().catch(fail);
+
+async function managePlanner(action) {
+  const field = $("plannerCode");
+  field.value = "";
+  field.hidden = true;
+  $("plannerResult").textContent = "";
+  $("issuePlanner").disabled = $("revokePlanner").disabled = true;
+  try {
+    const result = await api("planner-key", { action });
+    if (!bearer) return;
+    if (result.token) {
+      field.value = location.origin + " " + result.token;
+      field.hidden = false;
+      field.select();
+      $("plannerResult").textContent = "کل کد را کپی کن و در درس‌برگ ← دانشگاه ← اتصال به ربات وارد کن.";
+    } else $("plannerResult").textContent = "دسترسی لغو شد.";
+  } catch (error) { fail(error); }
+  finally { $("issuePlanner").disabled = $("revokePlanner").disabled = false; }
+}
+$("issuePlanner").onclick = () => managePlanner("issue");
+$("revokePlanner").onclick = () => managePlanner("revoke");
